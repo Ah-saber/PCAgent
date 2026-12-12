@@ -214,6 +214,11 @@ def run_calibration(args: argparse.Namespace) -> dict[str, Any]:
         pin_mask = None
         pins_at = None
         if pin_ids is not None and len(pin_ids) > 0 and pin_pos is not None:
+            # CRITICAL: NeDO boolean `pin_mask` indexes vertices in strictly ascending index order.
+            # Always sort `pin_ids` ascending and permute `pin_pos` identically so pin targets never swap corners!
+            order = np.argsort(pin_ids)
+            pin_ids = pin_ids[order]
+            pin_pos = pin_pos[:, order, :]
             pin_mask = torch.zeros(len(rest_np), dtype=torch.bool, device=device)
             pin_mask[torch.as_tensor(pin_ids, dtype=torch.long, device=device)] = True
             pin_pos_t = torch.as_tensor(pin_pos, dtype=torch.float32, device=device)
@@ -365,7 +370,13 @@ def run_calibration(args: argparse.Namespace) -> dict[str, Any]:
 
         chamfer_mm = float(np.mean(chamfers)) if chamfers else (float(np.mean(rmses)) if rmses else 1e6)
         rmse_mm = float(np.mean(rmses)) if rmses else chamfer_mm
-        objective = float(0.5 * chamfer_mm + 0.5 * rmse_mm) if failure is None else 1e9
+        # Check numerical health of final simulated mesh so CMA-ES prefers physically healthy solutions
+        max_edge_ratio = float(model.edge_ratios(state.positions).max().item()) if failure is None else 999.0
+        bad_edge_frac = float((model.edge_ratios(state.positions) > 4.0).float().mean().item()) if failure is None else 1.0
+        stability_penalty = 0.0
+        if not math.isfinite(max_edge_ratio) or max_edge_ratio > 5.0 or bad_edge_frac > 0.02:
+            stability_penalty = 500.0 + 50.0 * min(max_edge_ratio, 50.0)
+        objective = float(0.5 * chamfer_mm + 0.5 * rmse_mm + stability_penalty) if failure is None else 1e9
 
         if record_outputs and recorder is not None:
             result_json = {

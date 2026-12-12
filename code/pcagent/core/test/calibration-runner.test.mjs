@@ -427,6 +427,7 @@ describe("Issue 004 — NeDO-Shell hot CMA-ES CalibrationRunner, acceptance gate
       "unit_to_log10_params",
       "params_to_unit_log10",
       "Scene.procedural",
+      "np.argsort(pin_ids)",
       "CMAEvolutionStrategy",
       "scipy.optimize",
       "calibration.jsonl",

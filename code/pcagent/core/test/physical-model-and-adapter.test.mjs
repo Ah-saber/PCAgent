@@ -290,6 +290,8 @@ describe("Issue 003 — Four-task PhysicalModelIR, Provenance gate & NedoClothAd
       // 4 ground vertices + 2 grasp tracks * 3 virtual gripper triangle vertices = 10 vertices, 2 + 2 = 4 faces
       assert.equal(bodySummary.metadata.vertices, 10);
       assert.equal(bodySummary.metadata.faces, 4);
+      const bodyArrays = readNpzArrays(readFileSync(join(outDir, "body.npz")));
+      assert.deepEqual(bodyArrays.get("body_triangles_without_hands")?.shape, [2, 3]);
 
       const planText = readFileSync(join(outDir, "plan.yaml"), "utf8");
       const planSummary = inspectAsset(join(outDir, "plan.yaml"));
@@ -299,6 +301,7 @@ describe("Issue 003 — Four-task PhysicalModelIR, Provenance gate & NedoClothAd
       assert.equal(validateNedoYaml(parsedPlan, "infer").valid, true);
       assert.equal(parsedPlan.sequence, ".");
       assert.equal(parsedPlan.attachment_stiffness, 1500);
+      assert.equal(parsedPlan.exclude_hand_contact, true);
       assert.equal(parsedPlan.material.density, 0.28);
       assert.equal(parsedPlan.material.friction, 0.55);
     } finally {

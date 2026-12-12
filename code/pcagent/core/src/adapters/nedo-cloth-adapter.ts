@@ -82,10 +82,11 @@ export class NedoClothAdapter implements SolverAdapter {
       [groundHalf, groundY, groundHalf],
       [-groundHalf, groundY, groundHalf],
     ];
-    const bodyTris: number[][] = [
+    const groundTris: number[][] = [
       [0, 2, 1],
       [0, 3, 2],
     ];
+    const bodyTris: number[][] = [...groundTris];
 
     let numFrames = 2;
     if (graspTracks.length > 0) {
@@ -174,6 +175,13 @@ export class NedoClothAdapter implements SolverAdapter {
       body_triangles: { data: flattenTriIndices(bodyTris), shape: [bodyTris.length, 3] },
       timestamps: { data: timestamps, shape: [numFrames] },
     };
+    if (graspTracks.length > 0) {
+      // Exclude virtual gripper triangles from rigid-body contact while preserving them for StitchEnergy attachment_targets.
+      bodyArrays.body_triangles_without_hands = {
+        data: flattenTriIndices(groundTris),
+        shape: [groundTris.length, 3],
+      };
+    }
 
     const garmentPath = join(outputDir, "garment.npz");
     const bodyPath = join(outputDir, "body.npz");
@@ -207,7 +215,7 @@ export class NedoClothAdapter implements SolverAdapter {
       `  iterations: ${iterations}`,
       `save_stride: ${saveStride}`,
       `check_stride: ${checkStride}`,
-      ...(attachmentStiffness !== undefined ? [`attachment_stiffness: ${attachmentStiffness}`] : []),
+      ...(attachmentStiffness !== undefined ? [`attachment_stiffness: ${attachmentStiffness}`, `exclude_hand_contact: true`] : []),
       ...(model.solverDefaults?.holdSeconds ? [`hold_seconds: ${model.solverDefaults.holdSeconds}`] : []),
       "",
     ];
