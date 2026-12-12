@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { NextResponse } from "next/server";
 import { getPcagentRuntime, type WorkspaceAssetCategory } from "@/lib/pcagent-runtime";
@@ -8,6 +8,20 @@ export const runtime = "nodejs";
 export async function GET(request: Request) {
   const rt = getPcagentRuntime();
   const url = new URL(request.url);
+  const assetId = url.searchParams.get("assetId")?.trim();
+  const includeContent = url.searchParams.get("includeContent") === "1";
+  if (assetId) {
+    const asset = rt.assetStore.getAsset(assetId);
+    if (!asset) {
+      return NextResponse.json({ error: `Asset not found: ${assetId}` }, { status: 404 });
+    }
+    let content: string | undefined;
+    if (includeContent && existsSync(asset.localPath) && asset.sizeBytes <= 512 * 1024) {
+      content = readFileSync(asset.localPath, "utf8");
+    }
+    return NextResponse.json({ asset, content });
+  }
+
   const category = url.searchParams.get("category") as WorkspaceAssetCategory | null;
   const solver = url.searchParams.get("solver") ?? undefined;
   const query = url.searchParams.get("query") ?? undefined;

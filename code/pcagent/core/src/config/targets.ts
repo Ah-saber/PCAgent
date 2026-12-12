@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import type { ComputeTarget } from "../types.ts";
+import { dirname, join, posix } from "node:path";
+import type { ComputeTarget, RemoteEnvironmentSpec } from "../types.ts";
 
 /**
  * Default RTX 5090 Compute Targets mirrored from docs/agents/environment.md.
@@ -21,6 +21,26 @@ export const DEFAULT_COMPUTE_TARGETS: readonly ComputeTarget[] = [
     condaBin: "/media/benzhuangzhang/work_disk/miniconda3/bin/conda",
     condaEnv: "nedo",
     pythonBin: "/media/benzhuangzhang/work_disk/miniconda3/envs/nedo/bin/python",
+    environments: {
+      nedo: {
+        key: "nedo",
+        label: "NeDO Solver (CUDA 12.8)",
+        condaBin: "/media/benzhuangzhang/work_disk/miniconda3/bin/conda",
+        condaEnv: "nedo",
+        pythonBin: "/media/benzhuangzhang/work_disk/miniconda3/envs/nedo/bin/python",
+        repoDir: "/media/benzhuangzhang/work_disk/PCAgent/nedo",
+        role: "Cloth/Elastic forward solver & CMA-ES calibration",
+      },
+      "pcagent-inv": {
+        key: "pcagent-inv",
+        label: "Real2Sim Observation Frontend (PhysTwin)",
+        condaBin: "/media/benzhuangzhang/work_disk/miniconda3/bin/conda",
+        condaEnv: "pcagent-inv",
+        pythonBin: "/media/benzhuangzhang/work_disk/miniconda3/envs/pcagent-inv/bin/python",
+        repoDir: "/media/benzhuangzhang/work_disk/PCAgent/PhysTwin",
+        role: "RGB-D segmentation, 3D point tracking & inverse prior extraction",
+      },
+    },
     defaultGpuId: 0,
     gpuCountHint: 1,
     description: "单卡 RTX 5090 (sm_120 / CUDA 12.8)，conda 位于数据盘",
@@ -39,6 +59,26 @@ export const DEFAULT_COMPUTE_TARGETS: readonly ComputeTarget[] = [
     condaBin: "/data/zhangbenzhuang/miniconda3/bin/conda",
     condaEnv: "nedo",
     pythonBin: "/data/zhangbenzhuang/miniconda3/envs/nedo/bin/python",
+    environments: {
+      nedo: {
+        key: "nedo",
+        label: "NeDO Solver (CUDA 12.8)",
+        condaBin: "/data/zhangbenzhuang/miniconda3/bin/conda",
+        condaEnv: "nedo",
+        pythonBin: "/data/zhangbenzhuang/miniconda3/envs/nedo/bin/python",
+        repoDir: "/mnt/bzzhang/PCAgent/nedo",
+        role: "Cloth/Elastic forward solver & CMA-ES calibration",
+      },
+      "pcagent-inv": {
+        key: "pcagent-inv",
+        label: "Real2Sim Observation Frontend (PhysTwin)",
+        condaBin: "/data/zhangbenzhuang/miniconda3/bin/conda",
+        condaEnv: "pcagent-inv",
+        pythonBin: "/data/zhangbenzhuang/miniconda3/envs/pcagent-inv/bin/python",
+        repoDir: "/mnt/bzzhang/PCAgent/PhysTwin",
+        role: "RGB-D segmentation, 3D point tracking & inverse prior extraction",
+      },
+    },
     defaultGpuId: 0,
     gpuCountHint: 2,
     description: "双卡 RTX 5090 (GPU 0-1, sm_120 / CUDA 12.8)",
@@ -57,12 +97,87 @@ export const DEFAULT_COMPUTE_TARGETS: readonly ComputeTarget[] = [
     condaBin: "/data/home/bzzhang/miniconda3/bin/conda",
     condaEnv: "nedo",
     pythonBin: "/data/home/bzzhang/miniconda3/envs/nedo/bin/python",
+    environments: {
+      nedo: {
+        key: "nedo",
+        label: "NeDO Solver (CUDA 12.8)",
+        condaBin: "/data/home/bzzhang/miniconda3/bin/conda",
+        condaEnv: "nedo",
+        pythonBin: "/data/home/bzzhang/miniconda3/envs/nedo/bin/python",
+        repoDir: "/data/home/bzzhang/PCAgent/nedo",
+        role: "Cloth/Elastic forward solver & CMA-ES calibration",
+      },
+      "pcagent-inv": {
+        key: "pcagent-inv",
+        label: "Real2Sim Observation Frontend (PhysTwin)",
+        condaBin: "/data/home/bzzhang/miniconda3/bin/conda",
+        condaEnv: "pcagent-inv",
+        pythonBin: "/data/home/bzzhang/miniconda3/envs/pcagent-inv/bin/python",
+        repoDir: "/data/home/bzzhang/PCAgent/PhysTwin",
+        role: "RGB-D segmentation, 3D point tracking & inverse prior extraction",
+      },
+    },
     defaultGpuId: 0,
     gpuCountHint: 8,
     description: "八卡 RTX 5090 (GPU 0-7, sm_120 / CUDA 12.8)",
     builtin: true,
   },
 ];
+
+export function resolveTargetEnvironment(target: ComputeTarget, envKey = "nedo"): RemoteEnvironmentSpec {
+  const key = (envKey || "nedo").trim() || "nedo";
+  const configured = target.environments?.[key];
+  if (configured) {
+    const condaBin = configured.condaBin ?? target.condaBin;
+    let pythonBin = configured.pythonBin;
+    if (!pythonBin && condaBin && configured.condaEnv) {
+      const condaBase = posix.dirname(posix.dirname(condaBin));
+      pythonBin = posix.join(condaBase, "envs", configured.condaEnv, "bin", "python");
+    }
+    return {
+      ...configured,
+      key,
+      condaBin,
+      pythonBin,
+      repoDir:
+        configured.repoDir ??
+        (key === "nedo"
+          ? target.remoteNedoDir
+          : posix.join(target.remoteWorkRoot, key === "pcagent-inv" ? "PhysTwin" : key)),
+    };
+  }
+
+  if (key === "nedo") {
+    let pythonBin = target.pythonBin;
+    if (!pythonBin && target.condaBin && target.condaEnv) {
+      const condaBase = posix.dirname(posix.dirname(target.condaBin));
+      pythonBin = posix.join(condaBase, "envs", target.condaEnv, "bin", "python");
+    }
+    return {
+      key: "nedo",
+      label: "NeDO Solver",
+      condaBin: target.condaBin,
+      condaEnv: target.condaEnv ?? "nedo",
+      pythonBin,
+      repoDir: target.remoteNedoDir,
+      role: "NeDO inference, render, train & CMA-ES calibration",
+    };
+  }
+
+  let derivedPython: string | undefined;
+  if (target.condaBin) {
+    const condaBase = posix.dirname(posix.dirname(target.condaBin));
+    derivedPython = posix.join(condaBase, "envs", key, "bin", "python");
+  }
+  return {
+    key,
+    label: key === "pcagent-inv" ? "Real2Sim Observation Frontend (PhysTwin)" : key,
+    condaBin: target.condaBin,
+    condaEnv: key,
+    pythonBin: derivedPython,
+    repoDir: posix.join(target.remoteWorkRoot, key === "pcagent-inv" ? "PhysTwin" : key),
+  };
+}
 
 export interface ParsedSshHostConfig {
   hostAlias: string;

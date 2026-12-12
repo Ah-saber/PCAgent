@@ -191,3 +191,40 @@ export function validateNedoYaml(parsed: Record<string, unknown>, mode?: "infer"
 
   return { valid: errors.length === 0, errors, warnings };
 }
+
+/**
+ * Rewrite a relative or missing top-level `base_config` field in custom NeDO YAML so remote
+ * `infer.py` resolves `config.yaml` reliably even when the uploaded plan lives under `runs/<id>/inputs/`.
+ * Absolute POSIX paths (starting with `/`) are preserved untouched.
+ */
+export function rewriteBaseConfigInYaml(yamlText: string, remoteBaseConfigPath: string): string {
+  const normalizedTarget = remoteBaseConfigPath.trim();
+  if (!normalizedTarget) return yamlText;
+
+  const newline = yamlText.includes("\r\n") ? "\r\n" : "\n";
+  const lines = yamlText.split(/\r?\n/);
+  let foundIdx = -1;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^\s*#/.test(line) || !line.trim()) continue;
+    // Match only top-level `base_config:` (no leading whitespace)
+    const match = /^base_config\s*:\s*(.*)$/.exec(line);
+    if (match) {
+      foundIdx = i;
+      const rawVal = match[1].replace(/\s+#.*$/, "").trim().replace(/^["']|["']$/g, "");
+      if (rawVal.startsWith("/")) {
+        return yamlText;
+      }
+      lines[i] = `base_config: ${normalizedTarget}`;
+      return lines.join(newline);
+    }
+  }
+
+  if (foundIdx === -1) {
+    const trimmed = yamlText.trimStart();
+    if (!trimmed) return `base_config: ${normalizedTarget}${newline}`;
+    return `base_config: ${normalizedTarget}${newline}${yamlText}`;
+  }
+  return yamlText;
+}

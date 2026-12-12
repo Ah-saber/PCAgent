@@ -2,8 +2,12 @@ import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   ApprovalGate,
+  CalibrationRunner,
   ComputeTargetStore,
+  NedoClothAdapter,
   NedoRunManager,
+  ObservationStore,
+  PhysicalModelStore,
   SshTransportAdapter,
   WorkbenchEventBus,
   WorkspaceAssetStore,
@@ -18,9 +22,13 @@ export {
   buildZipBuffer,
   inspectAsset,
   loadRolloutForPlayback,
+  parseCalibrationJsonl,
   parseJsonlLines,
   runGpuPreflight,
+  validateObservation,
+  validatePhysicalModelIR,
   type ComputeTarget,
+  type PhysicalTaskType,
   type WorkbenchCommandAction,
   type WorkbenchTabKey,
   type WorkspaceAssetCategory,
@@ -33,6 +41,10 @@ export interface PcagentRuntime {
   transport: RemoteTransport;
   targetStore: ComputeTargetStore;
   assetStore: WorkspaceAssetStore;
+  observationStore: ObservationStore;
+  modelStore: PhysicalModelStore;
+  nedoClothAdapter: NedoClothAdapter;
+  calibrationRunner: CalibrationRunner;
   workbenchBus: WorkbenchEventBus;
   runManager: NedoRunManager;
   approvalGate: ApprovalGate;
@@ -86,6 +98,9 @@ export function getPcagentRuntime(): PcagentRuntime {
   const transport = new SshTransportAdapter({ preferPersistentPool: true });
   const targetStore = new ComputeTargetStore(stateDir);
   const assetStore = new WorkspaceAssetStore(stateDir);
+  const observationStore = new ObservationStore(stateDir);
+  const modelStore = new PhysicalModelStore(stateDir);
+  const nedoClothAdapter = new NedoClothAdapter();
   const workbenchBus = new WorkbenchEventBus();
   const runManager = new NedoRunManager(transport, targetStore, stateDir, {
     onRunChanged(run, event) {
@@ -122,6 +137,29 @@ export function getPcagentRuntime(): PcagentRuntime {
       }
     },
   });
+  const calibrationRunner = new CalibrationRunner(transport, targetStore, modelStore, stateDir, {
+    onRunChanged(run, event) {
+      if (event === "completed") {
+        workbenchBus.emit({ action: "models_updated" });
+        workbenchBus.emit({
+          action: "show_viewer",
+          tab: "viewer",
+          runId: run.runId,
+          showVideo: run.artifacts.some((a) => a.kind === "rollout_mp4" && a.cached),
+          message: `校准验收通过：${run.caseName}${run.calibration?.promotedModelId ? ` -> ${run.calibration.promotedModelId}` : ""}`,
+        });
+      } else if (event === "failed_validation") {
+        workbenchBus.emit({
+          action: "show_run",
+          tab: "runs",
+          runId: run.runId,
+          message: `校准未通过验收 (failed_validation)：${run.caseName}`,
+        });
+      } else {
+        workbenchBus.emit({ action: "runs_updated", runId: run.runId });
+      }
+    },
+  });
   const approvalGate = new ApprovalGate();
   const extensionFactory = createPcagentExtension({
     transport,
@@ -129,6 +167,9 @@ export function getPcagentRuntime(): PcagentRuntime {
     runManager,
     approvalGate,
     assetStore,
+    observationStore,
+    modelStore,
+    calibrationRunner,
     workbenchBus,
   });
 
@@ -139,6 +180,10 @@ export function getPcagentRuntime(): PcagentRuntime {
     transport,
     targetStore,
     assetStore,
+    observationStore,
+    modelStore,
+    nedoClothAdapter,
+    calibrationRunner,
     workbenchBus,
     runManager,
     approvalGate,

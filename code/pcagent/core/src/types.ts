@@ -1,8 +1,18 @@
 export type ReadinessStatus = "PASS" | "WARN" | "FAIL";
 export type DiagnosticSeverity = "ok" | "warn" | "critical";
-export type RunKind = "infer" | "render" | "train" | "prepare_data";
-export type RunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+export type RunKind = "infer" | "render" | "train" | "prepare_data" | "calibrate";
+export type RunStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "failed_validation";
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "timed_out";
+
+export interface RemoteEnvironmentSpec {
+  key: string;
+  label?: string;
+  condaBin?: string;
+  condaEnv?: string;
+  pythonBin?: string;
+  repoDir?: string;
+  role?: string;
+}
 
 export interface ComputeTarget {
   id: string;
@@ -17,6 +27,8 @@ export interface ComputeTarget {
   condaBin?: string;
   condaEnv?: string;
   pythonBin?: string;
+  /** Optional multi-environment map keyed by capability (e.g. "nedo", "pcagent-inv", "robosimstudio"). */
+  environments?: Record<string, RemoteEnvironmentSpec>;
   defaultGpuId: number;
   gpuCountHint?: number;
   description?: string;
@@ -55,6 +67,8 @@ export interface PreflightReport {
   sshAlias: string;
   checkedAt: string;
   gpuId: number;
+  envKey?: string;
+  environmentReady?: ReadinessStatus;
   gpus: GpuDeviceInfo[];
   readiness: {
     ready_infer: ReadinessStatus;
@@ -64,6 +78,7 @@ export interface PreflightReport {
   checks: PreflightCheckItem[];
   resolvedPython?: string;
   resolvedNedoDir?: string;
+  resolvedRepoDir?: string;
 }
 
 export interface ApprovalRequest {
@@ -120,6 +135,75 @@ export interface NedoArtifactRecord {
   kind: "config" | "metrics" | "result" | "rollout_npz" | "rollout_mp4" | "checkpoint" | "weights" | "log" | "other";
 }
 
+export type CalibrationValidationMode = "full_sequence" | "holdout" | "cross_trajectory";
+
+export interface CalibrationParamSpec {
+  name: "edge_ke" | "tri_ke" | "tri_ka" | "friction";
+  min: number;
+  max: number;
+  initial?: number;
+}
+
+export interface CalibrationSpec {
+  targetId: string;
+  gpuId?: number;
+  modelId: string;
+  observationId?: string;
+  /** Local path to 3D observed cloth tracks (.npz or .json). */
+  obsTracksPath: string;
+  caseName?: string;
+  weightsPath?: string;
+  params?: CalibrationParamSpec[];
+  maxEvals?: number;
+  populationSize?: number;
+  validationMode?: CalibrationValidationMode;
+  holdoutRatio?: number;
+  crossTrajectoryPath?: string;
+  runIdOverride?: string;
+}
+
+export interface CalibrationIterationRecord {
+  evalIndex: number;
+  generation: number;
+  params: Record<string, number>;
+  chamferMm: number;
+  trackedRmseMm: number;
+  objective: number;
+  validationChamferMm?: number;
+  validationTrackedRmseMm?: number;
+  elapsedSeconds: number;
+  isBaseline?: boolean;
+  isBest?: boolean;
+}
+
+export interface CalibrationSummary {
+  modelId: string;
+  promotedModelId?: string;
+  validationMode: CalibrationValidationMode;
+  holdoutRatio?: number;
+  optimizer: "cmaes" | "powell" | "nelder_mead" | "unknown";
+  totalEvals: number;
+  priorBaseline: {
+    params: Record<string, number>;
+    chamferMm: number;
+    trackedRmseMm: number;
+    objective: number;
+  };
+  bestCandidate: {
+    params: Record<string, number>;
+    chamferMm: number;
+    trackedRmseMm: number;
+    objective: number;
+    validationChamferMm?: number;
+    validationTrackedRmseMm?: number;
+  };
+  improvedOverBaseline: boolean;
+  diagnosticsPassed: boolean;
+  acceptancePassed: boolean;
+  rejectionReasons: string[];
+  iterations: CalibrationIterationRecord[];
+}
+
 export interface NedoRunRecord {
   runId: string;
   kind: RunKind;
@@ -139,12 +223,15 @@ export interface NedoRunRecord {
   weightsPath?: string;
   resumeFrom?: string;
   parentRunId?: string;
+  modelId?: string;
+  observationId?: string;
   producedWeights?: string[];
   exitCode?: number | null;
   error?: string;
   lastMetricsLine?: Record<string, unknown>;
   artifacts: NedoArtifactRecord[];
   diagnostics?: DiagnosticReport;
+  calibration?: CalibrationSummary;
 }
 
 export interface RegisteredWeight {
@@ -174,13 +261,207 @@ export interface WorkspaceAssetRecord {
   summary: AssetSummary;
 }
 
+export type PhysicalTaskType = "cloth" | "elastic" | "fluid" | "plastic";
+export type ProvenanceKind = "measured" | "prior" | "predicted" | "optimized";
+export type ObservationGapSeverity = "hard_gap" | "prior_eligible";
+
+export interface PhysicalParameterEntry {
+  value: number;
+  unit: string;
+  provenance: ProvenanceKind;
+  source: string;
+  /** Mandatory ISO timestamp whenever provenance === "prior" (Provenance gate). */
+  userConfirmedAt?: string;
+  confirmedBy?: string;
+  bounds?: [number, number];
+  note?: string;
+}
+
+export interface ClothMeshSpec {
+  /** [N, 3] rest vertex positions in meters (Y-up for NeDO). */
+  restVertices: number[][];
+  /** [F, 3] triangle vertex indices. */
+  triangles: number[][];
+  /** Optional [N, 3] initial deformed positions (defaults to restVertices). */
+  initialPositions?: number[][];
+  /** Optional [N, 3] initial velocities (defaults to zeros). */
+  initialVelocities?: number[][];
+  /** Optional [N] per-vertex component IDs (defaults to zeros). */
+  componentIds?: number[];
+}
+
+export interface GraspTrackSpec {
+  clothVertexId: number;
+  /** [T, 3] world-space target coordinates per timestamp. */
+  positions: number[][];
+}
+
+export interface PhysicalBoundarySpec {
+  mode: "free_drop" | "pinned_grasp" | "body_collider" | "container";
+  groundHeight?: number;
+  upAxis?: "y" | "z";
+  timestamps?: number[];
+  graspTracks?: GraspTrackSpec[];
+  attachmentStiffness?: number;
+}
+
+export interface PhysicalModelIR {
+  schemaVersion: "pcagent.physical_model/v1";
+  modelId: string;
+  slug: string;
+  version: number;
+  taskType: PhysicalTaskType;
+  name: string;
+  createdAt: string;
+  lineage: {
+    parentModelId?: string;
+    observationId?: string;
+    sourceRunId?: string;
+    note?: string;
+  };
+  geometry: {
+    discretization: "tri_shell" | "tet_mesh" | "particles" | "point_cloud";
+    assetPath?: string;
+    mesh?: ClothMeshSpec;
+    vertexCount?: number;
+    faceCount?: number;
+  };
+  parameters: Record<string, PhysicalParameterEntry>;
+  boundary: PhysicalBoundarySpec;
+  solverDefaults?: {
+    dt?: number;
+    iterations?: number;
+    saveStride?: number;
+    checkStride?: number;
+    holdSeconds?: number;
+    baseConfig?: string;
+  };
+  validationSummary?: {
+    valid: boolean;
+    checkedAt: string;
+    errors: string[];
+    warnings: string[];
+    calibrationMetrics?: Record<string, number | string>;
+  };
+}
+
+export interface IRValidationResult {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  unconfirmedPriorFields: string[];
+}
+
+export interface CompiledSolverBundle {
+  solver: "nedo" | "robosimstudio_genesis_sph" | "robosimstudio_newton_mpm";
+  modelId: string;
+  outputDir: string;
+  entryConfigPath: string;
+  files: Array<{
+    name: string;
+    path: string;
+    sizeBytes: number;
+    kind: string;
+  }>;
+  warnings: string[];
+}
+
+export interface ObservationFileEntry {
+  relativePath: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface ObservationModalitySummary {
+  rgbCameras: number;
+  rgbFrameCount: number;
+  rgbVideoFiles: string[];
+  depthCameras: number;
+  depthFrameCount: number;
+  hasCalibration: boolean;
+  calibrationFiles: string[];
+  hasTracks: boolean;
+  trackFiles: string[];
+  hasProcessedPcd: boolean;
+  processedPcdFiles: string[];
+  hasActionTrajectory: boolean;
+  actionFiles: string[];
+  hasMetadata: boolean;
+  measuredMassKg?: number;
+  measuredDensity?: number;
+  measuredThicknessM?: number;
+  fps?: number;
+  resolution?: [number, number];
+  totalFiles: number;
+  totalBytes: number;
+}
+
+export interface ObservationGapItem {
+  id: string;
+  field: string;
+  severity: ObservationGapSeverity;
+  title: string;
+  physicalRisk: string;
+  suggestedResolution: string;
+  suggestedPrior?: {
+    value: number | string;
+    unit?: string;
+    basis: string;
+  };
+}
+
+export interface ObservationConfirmationRecord {
+  id: string;
+  gapId: string;
+  field: string;
+  decision: "accept_prior" | "provide_measured" | "acknowledge_gap";
+  confirmedAt: string;
+  confirmedBy: string;
+  value?: number | string;
+  unit?: string;
+  note?: string;
+}
+
+export interface ObservationValidationReport {
+  observationId: string;
+  taskType: PhysicalTaskType;
+  validatedAt: string;
+  readyForModeling: boolean;
+  blockingGaps: ObservationGapItem[];
+  priorEligibleGaps: ObservationGapItem[];
+  missingItems: ObservationGapItem[];
+  confirmedGapIds: string[];
+  summary: string;
+}
+
+export interface ObservationRecord {
+  observationId: string;
+  name: string;
+  taskHint?: PhysicalTaskType;
+  sourcePath: string;
+  localDir: string;
+  rawDir: string;
+  readOnly: true;
+  createdAt: string;
+  bundleSha256: string;
+  modalities: ObservationModalitySummary;
+  files: ObservationFileEntry[];
+  metadata: Record<string, unknown>;
+  confirmations: ObservationConfirmationRecord[];
+  notes?: string;
+}
+
 export interface WorkspaceSpec {
   schemaVersion: "pcagent.workspace/v1";
   rootDir: string;
+  observationsDir: string;
+  modelsDir: string;
   assetsDir: string;
   runsDir: string;
   manifestFiles: {
     workspace: string;
+    observations: string;
+    models: string;
     assets: string;
     runsIndex: string;
     weights: string;
@@ -198,7 +479,9 @@ export type WorkbenchCommandAction =
   | "show_assets"
   | "open_file"
   | "runs_updated"
-  | "assets_updated";
+  | "assets_updated"
+  | "observations_updated"
+  | "models_updated";
 
 export interface WorkbenchCommandEvent {
   seq: number;

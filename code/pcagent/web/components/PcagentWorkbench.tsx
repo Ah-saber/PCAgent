@@ -4,11 +4,17 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { PcagentRolloutViewer } from "./PcagentRolloutViewer";
 import type {
   ApprovalRequest,
+  CalibrationIterationRecord,
   ComputeTarget,
   DiagnosticCard,
   NedoArtifactRecord,
   NedoRunRecord,
+  ObservationRecord,
+  ObservationValidationReport,
+  PhysicalModelIR,
+  PhysicalTaskType,
   PreflightReport,
+  ProvenanceKind,
   ReadinessStatus,
   RegisteredWeight,
   WorkbenchCommandEvent,
@@ -56,6 +62,13 @@ function badgeClass(status: ReadinessStatus | "ok" | "warn" | "critical" | strin
     return "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-200";
   }
   return "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-200";
+}
+
+function provenanceBadgeClass(kind: ProvenanceKind): string {
+  if (kind === "measured") return "border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300";
+  if (kind === "optimized") return "border-sky-500/40 bg-sky-500/15 text-sky-600 dark:text-sky-300";
+  if (kind === "prior") return "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-200";
+  return "border-violet-500/40 bg-violet-500/15 text-violet-600 dark:text-violet-300";
 }
 
 function formatBytes(bytes?: number): string {
@@ -234,6 +247,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
   const [workspaceSpec, setWorkspaceSpec] = useState<WorkspaceSpec | null>(null);
   const [selectedTargetId, setSelectedTargetId] = useState("media_5090_8");
   const [selectedGpuId, setSelectedGpuId] = useState(0);
+  const [selectedEnvKey, setSelectedEnvKey] = useState("nedo");
   const [preflight, setPreflight] = useState<PreflightReport | null>(null);
   const [allReports, setAllReports] = useState<Record<string, PreflightReport>>({});
   const [preflightLoading, setPreflightLoading] = useState(false);
@@ -242,8 +256,18 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
 
   const [execMode, setExecMode] = useState<ExecutionMode>("auto");
 
-  // Unified workspace assets state
+  // Unified workspace assets + observations + physical models state
+  const [assetsSubTab, setAssetsSubTab] = useState<"files" | "observations" | "models">("files");
   const [assets, setAssets] = useState<WorkspaceAssetRecord[]>([]);
+  const [observations, setObservations] = useState<ObservationRecord[]>([]);
+  const [obsValidations, setObsValidations] = useState<Record<string, ObservationValidationReport>>({});
+  const [obsSourcePath, setObsSourcePath] = useState("");
+  const [obsName, setObsName] = useState("");
+  const [obsTaskHint, setObsTaskHint] = useState<PhysicalTaskType>("cloth");
+  const [obsActionMsg, setObsActionMsg] = useState<string | null>(null);
+  const [models, setModels] = useState<PhysicalModelIR[]>([]);
+  const [modelActionMsg, setModelActionMsg] = useState<string | null>(null);
+  const [overrideDrafts, setOverrideDrafts] = useState<Record<string, string>>({});
   const [assetCategory, setAssetCategory] = useState<WorkspaceAssetCategory | "all">("all");
   const [highlightAssetId, setHighlightAssetId] = useState<string | null>(null);
   const [assetUploading, setAssetUploading] = useState(false);
@@ -255,6 +279,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
   const [quickCase, setQuickCase] = useState<"sphere" | "beam-mass-ratio" | "beam-stiffness-ratio">("sphere");
   const [customCaseName, setCustomCaseName] = useState("custom-sim");
   const [customYaml, setCustomYaml] = useState(DEFAULT_CUSTOM_YAML);
+  const [customWeightsPath, setCustomWeightsPath] = useState("checkpoints/2026-12-05.pt");
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
   const [trainSteps, setTrainSteps] = useState(200);
   const [resumePath, setResumePath] = useState("");
@@ -263,6 +288,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
   const [runs, setRuns] = useState<NedoRunRecord[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [metricsSeries, setMetricsSeries] = useState<Array<Record<string, unknown>>>([]);
+  const [calibrationSeries, setCalibrationSeries] = useState<CalibrationIterationRecord[]>([]);
   const [logTail, setLogTail] = useState("");
   const [runActionMsg, setRunActionMsg] = useState<string | null>(null);
   const [showVideo, setShowVideo] = useState(false);
@@ -305,6 +331,31 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
     }
   }, []);
 
+  const loadObservations = useCallback(async () => {
+    try {
+      const res = await fetch("/api/pcagent/observations");
+      if (!res.ok) return;
+      const json = await res.json();
+      setObservations((json.observations ?? []) as ObservationRecord[]);
+      setObsValidations((json.validations ?? {}) as Record<string, ObservationValidationReport>);
+      if (json.workspace) setWorkspaceSpec(json.workspace as WorkspaceSpec);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadModels = useCallback(async () => {
+    try {
+      const res = await fetch("/api/pcagent/models");
+      if (!res.ok) return;
+      const json = await res.json();
+      setModels((json.models ?? []) as PhysicalModelIR[]);
+      if (json.workspace) setWorkspaceSpec(json.workspace as WorkspaceSpec);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const loadRuns = useCallback(async () => {
     try {
       const res = await fetch("/api/pcagent/runs");
@@ -325,6 +376,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
       if (!res.ok) return;
       const json = await res.json();
       setMetricsSeries((json.metricsSeries ?? []) as Array<Record<string, unknown>>);
+      setCalibrationSeries((json.calibrationSeries ?? []) as CalibrationIterationRecord[]);
       setLogTail(String(json.logTail ?? ""));
       if (json.run) {
         setRuns((prev) => {
@@ -342,9 +394,11 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
   useEffect(() => {
     void loadTargets();
     void loadAssets();
+    void loadObservations();
+    void loadModels();
     void loadRuns();
     void loadMode();
-  }, [loadTargets, loadAssets, loadRuns, loadMode]);
+  }, [loadTargets, loadAssets, loadObservations, loadModels, loadRuns, loadMode]);
 
   // Apply real-time model/lifecycle commands coming from SSE (`/api/pcagent/events`)
   useEffect(() => {
@@ -358,6 +412,16 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
     if (command.action === "assets_updated") {
       void loadAssets();
       if (command.assetId) setHighlightAssetId(command.assetId);
+      return;
+    }
+
+    if (command.action === "observations_updated") {
+      void loadObservations();
+      return;
+    }
+
+    if (command.action === "models_updated") {
+      void loadModels();
       return;
     }
 
@@ -402,7 +466,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
       void loadRuns();
       void loadAssets();
     }
-  }, [command, loadAssets, loadRuns, refreshRunDetail]);
+  }, [command, loadAssets, loadObservations, loadModels, loadRuns, refreshRunDetail]);
 
   useEffect(() => {
     if (!active || !selectedRunId) return;
@@ -430,14 +494,14 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
     }
   };
 
-  const handlePreflight = async (targetId = selectedTargetId, gpuId = selectedGpuId) => {
+  const handlePreflight = async (targetId = selectedTargetId, gpuId = selectedGpuId, envKey = selectedEnvKey) => {
     setPreflightLoading(true);
     setPreflightError(null);
     try {
       const res = await fetch("/api/pcagent/preflight", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ targetId, gpuId }),
+        body: JSON.stringify({ targetId, gpuId, envKey }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
@@ -516,6 +580,107 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
     }
   };
 
+  const handleIngestObservation = async () => {
+    if (!obsSourcePath.trim()) {
+      setObsActionMsg("请输入本地观测目录或文件路径");
+      return;
+    }
+    setObsActionMsg("正在归档只读观测包...");
+    try {
+      const res = await fetch("/api/pcagent/observations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "ingest",
+          sourcePath: obsSourcePath.trim(),
+          name: obsName.trim() || undefined,
+          taskHint: obsTaskHint,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+      setObsActionMsg(`已登记只读观测包：${json.observation.observationId}`);
+      setObsSourcePath("");
+      setObsName("");
+      await loadObservations();
+    } catch (err) {
+      setObsActionMsg(`导入失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleConfirmObsGap = async (
+    observationId: string,
+    gapId: string,
+    field: string,
+    decision: "accept_prior" | "provide_measured",
+    value?: number | string,
+    unit?: string,
+  ) => {
+    try {
+      const res = await fetch("/api/pcagent/observations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "confirm",
+          observationId,
+          gapId,
+          field,
+          decision,
+          value,
+          unit,
+          confirmedBy: "workbench_user",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+      setObsActionMsg(`已记录确认：${field} (${decision})`);
+      await loadObservations();
+    } catch (err) {
+      setObsActionMsg(`确认失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleOverrideMeasured = async (modelId: string, paramKey: string, rawVal: string, unit: string) => {
+    const val = Number.parseFloat(rawVal);
+    if (!Number.isFinite(val)) {
+      setModelActionMsg(`参数 ${paramKey} 请输入合法数值`);
+      return;
+    }
+    try {
+      const res = await fetch("/api/pcagent/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "override_measured",
+          modelId,
+          updates: { [paramKey]: { value: val, unit } },
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+      setModelActionMsg(`已用实测值升级生成新版模型：${json.model.modelId}`);
+      await loadModels();
+    } catch (err) {
+      setModelActionMsg(`实测覆盖失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleCompileModel = async (modelId: string) => {
+    setModelActionMsg(`正在编译 ${modelId} 为 NeDO 场景...`);
+    try {
+      const res = await fetch("/api/pcagent/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "compile", modelId }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+      setModelActionMsg(`编译完成：${json.bundle.outputDir}`);
+    } catch (err) {
+      setModelActionMsg(`编译失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const handleQuickInfer = async () => {
     setRunActionMsg("正在提交推理 Run...");
     try {
@@ -536,7 +701,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
               gpuId: selectedGpuId,
               caseName: customCaseName.trim() || "custom-sim",
               configYaml: customYaml,
-              weightsPath: "checkpoints/2026-12-05.pt",
+              weightsPath: customWeightsPath.trim() || "checkpoints/2026-12-05.pt",
               uploadAssets: selectedAssetRecords.map((a) => ({
                 localPath: a.localPath,
                 remoteRelativeName: a.name,
@@ -627,7 +792,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
   };
 
   const selectedRun = runs.find((r) => r.runId === selectedRunId) ?? null;
-  const inferRuns = runs.filter((r) => r.kind === "infer");
+  const inferRuns = runs.filter((r) => r.kind === "infer" || r.kind === "calibrate");
   const filteredAssets =
     assetCategory === "all" ? assets : assets.filter((a) => a.category === assetCategory);
 
@@ -640,6 +805,13 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
   const trainLossPoints = metricsSeries
     .filter((r) => typeof r.step === "number" && typeof r.loss === "number")
     .map((r) => ({ x: r.step as number, y: r.loss as number }));
+  const calibSource = calibrationSeries.length > 0 ? calibrationSeries : (selectedRun?.calibration?.iterations ?? []);
+  const calibChamferPoints = calibSource
+    .filter((r) => typeof r.evalIndex === "number" && typeof r.chamferMm === "number" && Number.isFinite(r.chamferMm))
+    .map((r) => ({ x: r.evalIndex, y: r.chamferMm }));
+  const calibRmsePoints = calibSource
+    .filter((r) => typeof r.evalIndex === "number" && typeof r.trackedRmseMm === "number" && Number.isFinite(r.trackedRmseMm))
+    .map((r) => ({ x: r.evalIndex, y: r.trackedRmseMm }));
 
   return (
     <div
@@ -766,6 +938,32 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
                   style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }}
                 />
               </label>
+              <label className="flex flex-col gap-1 sm:col-span-3">
+                <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  远程运行环境（同一主机按能力隔离）
+                </span>
+                <select
+                  value={selectedEnvKey}
+                  onChange={(e) => setSelectedEnvKey(e.target.value)}
+                  className="rounded border px-2 py-1.5 text-xs"
+                  style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }}
+                >
+                  {(() => {
+                    const activeTarget = targets.find((t) => t.id === selectedTargetId);
+                    const envList = activeTarget?.environments
+                      ? Object.values(activeTarget.environments)
+                      : [
+                          { key: "nedo", label: "NeDO Solver (nedo)" },
+                          { key: "pcagent-inv", label: "Real2Sim Frontend (pcagent-inv)" },
+                        ];
+                    return envList.map((env) => (
+                      <option key={env.key} value={env.key}>
+                        {env.key} — {env.label ?? env.condaEnv ?? env.key}
+                      </option>
+                    ));
+                  })()}
+                </select>
+              </label>
               <div className="flex flex-wrap items-center gap-2 sm:col-span-3">
                 <button
                   type="button"
@@ -854,20 +1052,36 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
 
             {preflight && (
               <div className="flex flex-col gap-2.5">
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      ["推理就绪", preflight.readiness.ready_infer],
-                      ["渲染就绪", preflight.readiness.ready_render],
-                      ["训练数据", preflight.readiness.ready_train],
-                    ] as const
-                  ).map(([label, st]) => (
-                    <div key={label} className={`rounded-lg border p-2 text-center ${badgeClass(st)}`}>
-                      <div className="text-[11px] opacity-80">{label}</div>
-                      <div className="mt-0.5 text-sm font-bold">{st}</div>
-                    </div>
-                  ))}
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-[11px]"
+                  style={{ borderColor: "var(--border)", background: "var(--bg-panel)" }}
+                >
+                  <span>
+                    探测环境：<strong className="font-mono">{preflight.envKey ?? "nedo"}</strong>
+                    {preflight.resolvedRepoDir ? (
+                      <span className="ml-2 font-mono opacity-80">({preflight.resolvedRepoDir})</span>
+                    ) : null}
+                  </span>
+                  <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${badgeClass(preflight.environmentReady ?? preflight.readiness.ready_infer)}`}>
+                    {preflight.environmentReady ?? preflight.readiness.ready_infer}
+                  </span>
                 </div>
+                {preflight.envKey && preflight.envKey !== "nedo" ? null : (
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        ["推理就绪", preflight.readiness.ready_infer],
+                        ["渲染就绪", preflight.readiness.ready_render],
+                        ["训练数据", preflight.readiness.ready_train],
+                      ] as const
+                    ).map(([label, st]) => (
+                      <div key={label} className={`rounded-lg border p-2 text-center ${badgeClass(st)}`}>
+                        <div className="text-[11px] opacity-80">{label}</div>
+                        <div className="mt-0.5 text-sm font-bold">{st}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {preflight.gpus.length > 0 && (
                   <div
@@ -1034,6 +1248,19 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
                         ))}
                     </div>
                   )}
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
+                      权重路径:
+                    </span>
+                    <input
+                      type="text"
+                      value={customWeightsPath}
+                      onChange={(e) => setCustomWeightsPath(e.target.value)}
+                      placeholder="checkpoints/2026-12-05.pt"
+                      className="flex-1 rounded border px-2 py-1 font-mono text-[11px]"
+                      style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }}
+                    />
+                  </div>
                   <textarea
                     rows={8}
                     value={customYaml}
@@ -1122,10 +1349,292 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
               </div>
               <div className="font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
                 <div>根目录：{workspaceSpec?.rootDir ?? "pcagent_workspace/"}</div>
+                <div>观测库：observations/&lt;obs_id&gt;/raw/ + observations/manifest.json（只读）</div>
+                <div>模型库：models/&lt;model_id&gt;/model.json + models/manifest.json（版本化 IR）</div>
                 <div>资产库：assets/&#123;configs,meshes,weights,media,other&#125;/ + assets/manifest.json</div>
                 <div>运行库：runs/&lt;kind&gt;_&lt;case&gt;_&lt;timestamp&gt;_&lt;id&gt;/ + runs/index.json</div>
               </div>
             </div>
+
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setAssetsSubTab("files")}
+                className="rounded border px-2.5 py-1 font-medium"
+                style={{
+                  borderColor: assetsSubTab === "files" ? "var(--accent)" : "var(--border)",
+                  background: assetsSubTab === "files" ? "var(--bg-selected)" : "var(--bg-panel)",
+                }}
+              >
+                文件资产 ({assets.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAssetsSubTab("observations")}
+                className="rounded border px-2.5 py-1 font-medium"
+                style={{
+                  borderColor: assetsSubTab === "observations" ? "var(--accent)" : "var(--border)",
+                  background: assetsSubTab === "observations" ? "var(--bg-selected)" : "var(--bg-panel)",
+                }}
+              >
+                只读观测包 ({observations.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAssetsSubTab("models")}
+                className="rounded border px-2.5 py-1 font-medium"
+                style={{
+                  borderColor: assetsSubTab === "models" ? "var(--accent)" : "var(--border)",
+                  background: assetsSubTab === "models" ? "var(--bg-selected)" : "var(--bg-panel)",
+                }}
+              >
+                物理模型 IR ({models.length})
+              </button>
+            </div>
+
+            {assetsSubTab === "models" ? (
+              <div className="flex flex-col gap-2.5">
+                {modelActionMsg && <div className="text-[11px] text-sky-500">{modelActionMsg}</div>}
+                {models.length === 0 ? (
+                  <div
+                    className="rounded border p-4 text-center"
+                    style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
+                  >
+                    暂无版本化 Physical Model IR。可从只读观测包经用户确认后由模型创建，或经校准自动产出 `optimized` 版本。
+                  </div>
+                ) : (
+                  models.map((m) => (
+                    <div
+                      key={m.modelId}
+                      className="flex flex-col gap-2 rounded-lg border p-2.5"
+                      style={{ borderColor: "var(--border)", background: "var(--bg-panel)" }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-mono font-semibold">{m.modelId}</div>
+                          <div className="font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
+                            task={m.taskType} · v{m.version}
+                            {m.lineage.parentModelId ? ` · parent=${m.lineage.parentModelId}` : ""}
+                            {m.lineage.observationId ? ` · obs=${m.lineage.observationId}` : ""}
+                            {m.lineage.sourceRunId ? ` · run=${m.lineage.sourceRunId}` : ""}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {m.taskType === "cloth" && m.geometry.mesh && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCompileModel(m.modelId)}
+                              className="rounded border px-2 py-0.5 text-[10px]"
+                              style={{ borderColor: "var(--accent)", background: "var(--bg)" }}
+                            >
+                              编译为 NeDO
+                            </button>
+                          )}
+                          {onSendToModel && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSendToModel(
+                                  `请基于 Physical Model ${m.modelId}（task=${m.taskType}）检查参数 Provenance 并在需要时编译或提交 NeDO-Shell 校准。`,
+                                  "send",
+                                )
+                              }
+                              className="rounded bg-sky-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-sky-500"
+                            >
+                              交给模型
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        {Object.entries(m.parameters).map(([k, entry]) => {
+                          const draftKey = `${m.modelId}:${k}`;
+                          const draftVal = overrideDrafts[draftKey] ?? String(entry.value);
+                          return (
+                            <div
+                              key={k}
+                              className="flex flex-wrap items-center justify-between gap-1.5 rounded border px-2 py-1 text-[11px]"
+                              style={{ borderColor: "var(--border)", background: "var(--bg)" }}
+                            >
+                              <div className="flex items-center gap-1.5 font-mono">
+                                <span className="font-semibold">{k}</span>
+                                <span>
+                                  {entry.value} {entry.unit}
+                                </span>
+                                <span
+                                  className={`rounded border px-1.5 py-0.2 text-[10px] ${provenanceBadgeClass(entry.provenance)}`}
+                                >
+                                  {entry.provenance}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  value={draftVal}
+                                  onChange={(e) =>
+                                    setOverrideDrafts((prev) => ({ ...prev, [draftKey]: e.target.value }))
+                                  }
+                                  className="w-20 rounded border px-1.5 py-0.5 font-mono text-[10px]"
+                                  style={{ borderColor: "var(--border)", background: "var(--bg-panel)", color: "var(--text)" }}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOverrideMeasured(m.modelId, k, draftVal, entry.unit)}
+                                  className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[10px] text-emerald-500 hover:bg-emerald-500/10"
+                                >
+                                  实测覆盖
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            ) : assetsSubTab === "observations" ? (
+              <div className="flex flex-col gap-3">
+                <div
+                  className="flex flex-col gap-2 rounded-lg border p-3"
+                  style={{ borderColor: "var(--border)", background: "var(--bg-panel)" }}
+                >
+                  <div className="font-medium">导入只读观测包（原始文件只读归档并校验缺失项）</div>
+                  <input
+                    type="text"
+                    value={obsSourcePath}
+                    onChange={(e) => setObsSourcePath(e.target.value)}
+                    placeholder="本地观测目录或文件路径（如 PhysTwin RGB-D 目录）"
+                    className="rounded border px-2 py-1 text-xs"
+                    style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }}
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={obsName}
+                      onChange={(e) => setObsName(e.target.value)}
+                      placeholder="可选名称"
+                      className="flex-1 rounded border px-2 py-1 text-xs"
+                      style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }}
+                    />
+                    <select
+                      value={obsTaskHint}
+                      onChange={(e) => setObsTaskHint(e.target.value as PhysicalTaskType)}
+                      className="rounded border px-2 py-1 text-xs"
+                      style={{ borderColor: "var(--border)", background: "var(--bg)", color: "var(--text)" }}
+                    >
+                      <option value="cloth">cloth (布料)</option>
+                      <option value="elastic">elastic (弹性体)</option>
+                      <option value="fluid">fluid (流体)</option>
+                      <option value="plastic">plastic (弹塑性)</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void handleIngestObservation()}
+                      className="rounded bg-sky-600 px-3 py-1 font-medium text-white hover:bg-sky-500"
+                    >
+                      登记观测包
+                    </button>
+                  </div>
+                  {obsActionMsg && <div className="text-[11px] text-sky-500">{obsActionMsg}</div>}
+                </div>
+
+                {observations.length === 0 ? (
+                  <div
+                    className="rounded border p-4 text-center"
+                    style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
+                  >
+                    暂无只读观测包。可在上方输入本地目录路径导入，或让模型调用 `pcagent_ingest_observation`。
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {observations.map((obs) => {
+                      const val = obsValidations[obs.observationId];
+                      return (
+                        <div
+                          key={obs.observationId}
+                          className="flex flex-col gap-2 rounded-lg border p-2.5"
+                          style={{ borderColor: "var(--border)", background: "var(--bg-panel)" }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="font-mono font-semibold">{obs.name}</div>
+                              <div className="font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
+                                {obs.observationId} · files={obs.modalities.totalFiles} · rgb={obs.modalities.rgbFrameCount} · depth={obs.modalities.depthFrameCount} · calib={obs.modalities.hasCalibration ? "yes" : "no"} · tracks={obs.modalities.hasTracks ? "yes" : "no"}
+                              </div>
+                            </div>
+                            <span
+                              className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${badgeClass(val?.readyForModeling ? "PASS" : val?.blockingGaps.length ? "FAIL" : "WARN")}`}
+                            >
+                              {val?.readyForModeling ? "可建模" : val?.blockingGaps.length ? "存在硬缺口" : "待确认先验"}
+                            </span>
+                          </div>
+                          {val && (
+                            <div className="flex flex-col gap-1.5">
+                              <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                {val.summary}
+                              </div>
+                              {val.missingItems.map((gap) => (
+                                <div
+                                  key={gap.id}
+                                  className={`rounded border p-2 text-[11px] ${badgeClass(gap.severity === "hard_gap" ? "FAIL" : "WARN")}`}
+                                >
+                                  <div className="flex items-center justify-between font-medium">
+                                    <span>{gap.title}</span>
+                                    <span className="font-mono text-[10px]">{gap.severity}</span>
+                                  </div>
+                                  <div className="mt-1 opacity-90">物理风险：{gap.physicalRisk}</div>
+                                  <div className="mt-0.5 opacity-90">建议：{gap.suggestedResolution}</div>
+                                  {gap.severity === "prior_eligible" && gap.suggestedPrior && (
+                                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleConfirmObsGap(
+                                            obs.observationId,
+                                            gap.id,
+                                            gap.field,
+                                            "accept_prior",
+                                            gap.suggestedPrior?.value,
+                                            gap.suggestedPrior?.unit,
+                                          )
+                                        }
+                                        className="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-emerald-500"
+                                      >
+                                        显式确认采用先验 ({String(gap.suggestedPrior.value)}
+                                        {gap.suggestedPrior.unit ? ` ${gap.suggestedPrior.unit}` : ""})
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {onSendToModel && (
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSendToModel(
+                                    `请检查只读观测包 ${obs.observationId}（task=${obs.taskHint ?? "cloth"}），列出所有缺失项和物理风险，并在我确认后构建 Physical Model。`,
+                                    "send",
+                                  )
+                                }
+                                className="rounded bg-sky-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-sky-500"
+                              >
+                                交给模型校验建模
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
 
             {/* Drag-and-drop / file upload zone */}
             <div
@@ -1237,10 +1746,31 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
                         )}
                         <button
                           type="button"
-                          onClick={() => {
-                            setSelectedAssetIds((prev) =>
-                              prev.includes(a.assetId) ? prev.filter((id) => id !== a.assetId) : [...prev, a.assetId],
-                            );
+                          onClick={async () => {
+                            const lowerName = a.name.toLowerCase();
+                            if (lowerName.endsWith(".yaml") || lowerName.endsWith(".yml")) {
+                              try {
+                                const r = await fetch(
+                                  `/api/pcagent/assets?assetId=${encodeURIComponent(a.assetId)}&includeContent=1`,
+                                );
+                                const data = await r.json();
+                                if (r.ok && typeof data.content === "string") {
+                                  setCustomYaml(data.content);
+                                  setCustomCaseName(a.name.replace(/\.(ya?ml)$/i, ""));
+                                  setRunActionMsg(`已将配置 ${a.name} 载入自定义 YAML 编辑器`);
+                                }
+                              } catch {
+                                // non-fatal
+                              }
+                            } else if (lowerName.endsWith(".pt") || lowerName.endsWith(".pth")) {
+                              setSelectedAssetIds((prev) => (prev.includes(a.assetId) ? prev : [...prev, a.assetId]));
+                              setCustomWeightsPath(`inputs/${a.name}`);
+                              setRunActionMsg(`已绑定自定义权重 ${a.name}（提交时自动上传并映射到远端 inputs/）`);
+                            } else {
+                              setSelectedAssetIds((prev) =>
+                                prev.includes(a.assetId) ? prev.filter((id) => id !== a.assetId) : [...prev, a.assetId],
+                              );
+                            }
                             setLaunchMode("custom");
                             setTab("compute");
                           }}
@@ -1278,6 +1808,8 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
                   );
                 })}
               </div>
+            )}
+              </>
             )}
           </div>
         )}
@@ -1355,7 +1887,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
                         安全取消 (PID {selectedRun.remotePid})
                       </button>
                     )}
-                    {selectedRun.kind === "infer" && (
+                    {(selectedRun.kind === "infer" || selectedRun.kind === "calibrate") && (
                       <>
                         <button
                           type="button"
@@ -1488,7 +2020,55 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
 
                 {runActionMsg && <p className="text-[11px] text-sky-500">{runActionMsg}</p>}
 
+                {selectedRun.kind === "calibrate" && selectedRun.calibration && (
+                  <div
+                    className="flex flex-col gap-2 rounded-lg border p-2.5"
+                    style={{ borderColor: "var(--border)", background: "var(--bg)" }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium">
+                        CMA-ES 参数校准对比 ({selectedRun.calibration.optimizer} · {selectedRun.calibration.validationMode})
+                      </span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${badgeClass(selectedRun.calibration.acceptancePassed ? "PASS" : "FAIL")}`}
+                      >
+                        {selectedRun.calibration.acceptancePassed ? "验收通过" : "未通过验收 (failed_validation)"}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                      <div className="rounded border p-2" style={{ borderColor: "var(--border)" }}>
+                        <div className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          先验基线 (Prior Baseline)
+                        </div>
+                        <div>Chamfer: {selectedRun.calibration.priorBaseline.chamferMm.toFixed(2)} mm</div>
+                        <div>RMSE: {selectedRun.calibration.priorBaseline.trackedRmseMm.toFixed(2)} mm</div>
+                        <div>Obj: {selectedRun.calibration.priorBaseline.objective.toFixed(2)} mm</div>
+                      </div>
+                      <div className="rounded border p-2" style={{ borderColor: "var(--accent)" }}>
+                        <div className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          最优校准 (Calibrated Best)
+                        </div>
+                        <div>Chamfer: {selectedRun.calibration.bestCandidate.chamferMm.toFixed(2)} mm</div>
+                        <div>RMSE: {selectedRun.calibration.bestCandidate.trackedRmseMm.toFixed(2)} mm</div>
+                        <div>Obj: {selectedRun.calibration.bestCandidate.objective.toFixed(2)} mm</div>
+                      </div>
+                    </div>
+                    {selectedRun.calibration.promotedModelId && (
+                      <div className="font-mono text-[11px] text-emerald-500">
+                        已自动登记 optimized 模型：{selectedRun.calibration.promotedModelId}
+                      </div>
+                    )}
+                    {selectedRun.calibration.rejectionReasons.length > 0 && (
+                      <div className="text-[11px] text-rose-500">
+                        拒收原因：{selectedRun.calibration.rejectionReasons.join("；")}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 gap-2">
+                  <MetricSparkline title="CMA-ES Chamfer Distance (mm)" points={calibChamferPoints} color="#10b981" />
+                  <MetricSparkline title="CMA-ES Tracked RMSE (mm)" points={calibRmsePoints} color="#06b6d4" />
                   <MetricSparkline title="edge_p99 (拉伸畸变)" points={inferEdgePoints} color="#38bdf8" />
                   <MetricSparkline title="body_max_depth_mm (穿透深度)" points={inferDepthPoints} color="#f59e0b" />
                   <MetricSparkline title="train loss" points={trainLossPoints} color="#a78bfa" />
@@ -1554,7 +2134,11 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <select
-                    value={selectedRun?.kind === "infer" ? selectedRun.runId : inferRuns[0].runId}
+                    value={
+                      selectedRun && (selectedRun.kind === "infer" || selectedRun.kind === "calibrate")
+                        ? selectedRun.runId
+                        : inferRuns[0].runId
+                    }
                     onChange={(e) => setSelectedRunId(e.target.value)}
                     className="flex-1 rounded border px-2 py-1 font-mono text-xs"
                     style={{ borderColor: "var(--border)", background: "var(--bg-panel)", color: "var(--text)" }}
@@ -1596,7 +2180,10 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
                 </div>
 
                 {(() => {
-                  const activeInfer = selectedRun?.kind === "infer" ? selectedRun : inferRuns[0];
+                  const activeInfer =
+                    selectedRun && (selectedRun.kind === "infer" || selectedRun.kind === "calibrate")
+                      ? selectedRun
+                      : inferRuns[0];
                   return (
                     <>
                       <PcagentRolloutViewer runId={activeInfer.runId} />

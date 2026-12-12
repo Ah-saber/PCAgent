@@ -13,7 +13,7 @@ import { shellQuotePosix } from "../transport/ssh-transport.ts";
 import type { RemoteTransport } from "../transport/types.ts";
 import { diagnoseInferRun, diagnoseTrainRun, parseJsonlLines } from "./diagnostics.ts";
 import { resolveRemotePythonCandidate } from "./preflight.ts";
-import { parseSimpleYaml, validateNedoYaml } from "./yaml-validator.ts";
+import { parseSimpleYaml, rewriteBaseConfigInYaml, validateNedoYaml } from "./yaml-validator.ts";
 
 export const DEFAULT_LARGE_ARTIFACT_THRESHOLD_BYTES = 150 * 1024 * 1024;
 
@@ -189,12 +189,20 @@ export class NedoRunManager {
       let remoteConfigArg = spec.remoteConfigPath ?? "";
       if (spec.configYaml) {
         const localYaml = join(localRunDir, "plan_input.yaml");
-        writeFileSync(localYaml, spec.configYaml, "utf8");
+        const rewrittenYaml = rewriteBaseConfigInYaml(
+          spec.configYaml,
+          posix.join(target.remoteNedoDir, "config.yaml"),
+        );
+        writeFileSync(localYaml, rewrittenYaml, "utf8");
         remoteConfigArg = posix.join(remoteRunDir, "inputs", "plan_input.yaml");
         await this.transport.upload(target, localYaml, remoteConfigArg);
       }
 
-      const weightsPath = spec.weightsPath ?? "checkpoints/2026-12-05.pt";
+      let weightsPath = spec.weightsPath ?? "checkpoints/2026-12-05.pt";
+      if (/^(?:\.\.\/)?inputs\//.test(weightsPath)) {
+        const relWeight = weightsPath.replace(/^(?:\.\.\/)?inputs\//, "");
+        weightsPath = posix.join(remoteRunDir, "inputs", relWeight);
+      }
       const py = resolveRemotePythonCandidate(target);
       const inferCmd = `${shellQuotePosix(py)} infer.py --config ${shellQuotePosix(remoteConfigArg)} --weights ${shellQuotePosix(weightsPath)} --output ${shellQuotePosix(remoteOutDir)}`;
 
@@ -386,6 +394,47 @@ export class NedoRunManager {
       rmSync(localRunDir, { recursive: true, force: true });
       throw err;
     }
+  }
+
+  /**
+   * Poll status once immediately, or wait up to `waitSeconds` (clamped to 0..120s) until
+   * the run reaches a terminal status or the caller's AbortSignal fires.
+   */
+  async waitForStatus(
+    runId: string,
+    options: { waitSeconds?: number; pollIntervalMs?: number; signal?: AbortSignal } = {},
+  ): Promise<NedoRunRecord> {
+    const rawWait = typeof options.waitSeconds === "number" && Number.isFinite(options.waitSeconds) ? options.waitSeconds : 0;
+    const clampedWaitSec = Math.max(0, Math.min(120, rawWait));
+    const pollIntervalMs = Math.max(50, Math.min(10_000, options.pollIntervalMs ?? 2000));
+    const deadline = Date.now() + clampedWaitSec * 1000;
+
+    let run = await this.getStatus(runId);
+    while (
+      (run.status === "running" || run.status === "queued") &&
+      Date.now() < deadline &&
+      !options.signal?.aborted
+    ) {
+      const remaining = deadline - Date.now();
+      const sleepMs = Math.min(pollIntervalMs, Math.max(0, remaining));
+      if (sleepMs <= 0) break;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          options.signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, sleepMs);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        if (options.signal) {
+          options.signal.addEventListener("abort", onAbort, { once: true });
+        }
+      });
+      if (options.signal?.aborted) break;
+      run = await this.getStatus(runId);
+    }
+    return run;
   }
 
   /**
@@ -634,7 +683,7 @@ export class NedoRunManager {
   }
 
   private refreshLocalDiagnostics(run: NedoRunRecord): void {
-    if (run.kind === "infer") {
+    if (run.kind === "infer" || run.kind === "calibrate") {
       const metricsPath = join(run.localRunDir, "metrics.jsonl");
       const resultPath = join(run.localRunDir, "result.json");
       const metricsText = existsSync(metricsPath) ? readFileSync(metricsPath, "utf8") : "";

@@ -7,6 +7,7 @@ import type {
   PreflightReport,
   ReadinessStatus,
 } from "../types.ts";
+import { resolveTargetEnvironment } from "../config/targets.ts";
 import { shellQuotePosix } from "../transport/ssh-transport.ts";
 import type { RemoteTransport } from "../transport/types.ts";
 
@@ -15,11 +16,19 @@ const MARKER_APPS = "===PCAGENT_GPU_APPS===";
 const MARKER_FS = "===PCAGENT_FS===";
 const MARKER_PY = "===PCAGENT_PY===";
 
-export function resolveRemotePythonCandidate(target: ComputeTarget): string {
-  if (target.pythonBin) return target.pythonBin;
-  if (target.condaBin && target.condaEnv) {
-    const condaBase = posix.dirname(posix.dirname(target.condaBin));
-    return posix.join(condaBase, "envs", target.condaEnv, "bin", "python");
+export function resolveRemotePythonCandidate(target: ComputeTarget, envKey = "nedo"): string {
+  const envSpec = resolveTargetEnvironment(target, envKey);
+  if (envSpec.pythonBin) return envSpec.pythonBin;
+  if (envSpec.condaBin && envSpec.condaEnv) {
+    const condaBase = posix.dirname(posix.dirname(envSpec.condaBin));
+    return posix.join(condaBase, "envs", envSpec.condaEnv, "bin", "python");
+  }
+  if (envKey === "nedo") {
+    if (target.pythonBin) return target.pythonBin;
+    if (target.condaBin && target.condaEnv) {
+      const condaBase = posix.dirname(posix.dirname(target.condaBin));
+      return posix.join(condaBase, "envs", target.condaEnv, "bin", "python");
+    }
   }
   return "python3";
 }
@@ -28,16 +37,24 @@ export function resolveRemotePythonCandidate(target: ComputeTarget): string {
  * Build a strictly READ-ONLY bash probe script executed in a single SSH round trip.
  * Never installs packages, never creates or modifies files, never touches GPU processes.
  */
-export function buildReadOnlyPreflightScript(target: ComputeTarget, gpuId: number): string {
+export function buildReadOnlyPreflightScript(target: ComputeTarget, gpuId: number, envKey = "nedo"): string {
+  const normalizedEnvKey = (envKey || "nedo").trim() || "nedo";
+  const envSpec = resolveTargetEnvironment(target, normalizedEnvKey);
   const nedoDir = target.remoteNedoDir;
+  const repoDir = envSpec.repoDir ?? nedoDir;
   const datasetsDir = posix.join(posix.dirname(nedoDir), "datasets");
   const examplesDir = posix.join(posix.dirname(nedoDir), "nedo-examples");
-  const pythonCandidate = resolveRemotePythonCandidate(target);
+  const pythonCandidate = resolveRemotePythonCandidate(target, normalizedEnvKey);
+
+  const probeModules =
+    normalizedEnvKey === "pcagent-inv"
+      ? ["torch", "warp", "cv2", "open3d", "trimesh", "numpy", "scipy", "cma", "sam2", "cotracker"]
+      : ["torch", "warp", "trimesh", "numpy", "scipy", "yaml", "pyvista", "imageio_ffmpeg", "smplx", "cma"];
 
   const pyProbe = [
     "import json, sys",
     "out = {'python': sys.executable, 'version': '.'.join(map(str, sys.version_info[:3])), 'packages': {}, 'cuda_ok': False, 'cuda_error': None, 'warp_ok': False, 'warp_error': None}",
-    "for mod in ['torch', 'warp', 'trimesh', 'numpy', 'scipy', 'yaml', 'pyvista', 'imageio_ffmpeg', 'smplx']:",
+    `for mod in ${JSON.stringify(probeModules)}:`,
     "    try:",
     "        m = __import__(mod)",
     "        out['packages'][mod] = getattr(m, '__version__', 'installed')",
@@ -71,6 +88,10 @@ export function buildReadOnlyPreflightScript(target: ComputeTarget, gpuId: numbe
     `echo ${shellQuotePosix(MARKER_APPS)}`,
     `if command -v nvidia-smi >/dev/null 2>&1; then nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits 2>/dev/null || true; fi`,
     `echo ${shellQuotePosix(MARKER_FS)}`,
+    `echo "ENV_KEY=${normalizedEnvKey}"`,
+    `echo "REPO_DIR=${repoDir}"`,
+    `echo "REPO_DIR_EXISTS=$([ -d ${shellQuotePosix(repoDir)} ] && echo 1 || echo 0)"`,
+    `echo "PHYSTWIN_PROCESS=$([ -f ${shellQuotePosix(posix.join(repoDir, "process_data.py"))} ] && echo 1 || echo 0)"`,
     `echo "NEDO_DIR_EXISTS=$([ -d ${shellQuotePosix(nedoDir)} ] && echo 1 || echo 0)"`,
     `echo "INFER_PY=$([ -f ${shellQuotePosix(posix.join(nedoDir, "infer.py"))} ] && echo 1 || echo 0)"`,
     `echo "RENDER_PY=$([ -f ${shellQuotePosix(posix.join(nedoDir, "render.py"))} ] && echo 1 || echo 0)"`,
@@ -172,10 +193,14 @@ export function parsePreflightOutput(
   gpuId: number,
   rawStdout: string,
   checkedAt = new Date().toISOString(),
+  envKey = "nedo",
 ): PreflightReport {
   const sections = splitSections(rawStdout);
   const { gpus, hasNvidiaSmi } = parseGpuSection(sections.gpu, sections.apps);
   const fsMap = parseKvLines(sections.fs);
+  const effectiveEnvKey = (envKey || fsMap.ENV_KEY || "nedo").trim() || "nedo";
+  const envSpec = resolveTargetEnvironment(target, effectiveEnvKey);
+  const resolvedRepoDir = fsMap.REPO_DIR || envSpec.repoDir || target.remoteNedoDir;
   const checks: PreflightCheckItem[] = [];
 
   if (!hasNvidiaSmi || gpus.length === 0) {
@@ -224,6 +249,99 @@ export function parsePreflightOutput(
         // continue
       }
     }
+  }
+
+  if (effectiveEnvKey !== "nedo") {
+    const repoExists = fsMap.REPO_DIR_EXISTS === "1";
+    const physTwinReady = fsMap.PHYSTWIN_PROCESS === "1";
+    checks.push({
+      id: "env_repo",
+      tier: "ready_infer",
+      severity: repoExists ? (effectiveEnvKey === "pcagent-inv" && !physTwinReady ? "WARN" : "PASS") : "FAIL",
+      message: repoExists
+        ? `已发现 ${effectiveEnvKey} 目录 (${resolvedRepoDir})`
+        : `未在 ${resolvedRepoDir} 找到 ${effectiveEnvKey} 仓库目录`,
+      evidence: effectiveEnvKey === "pcagent-inv" ? `process_data.py=${physTwinReady ? "present" : "missing"}` : undefined,
+      hint: repoExists
+        ? undefined
+        : effectiveEnvKey === "pcagent-inv"
+          ? `可经审批克隆 MIT 许可的 https://github.com/Jianghanxiao/PhysTwin.git 到 ${resolvedRepoDir}。`
+          : `请检查 ${effectiveEnvKey} 仓库目录 ${resolvedRepoDir}。`,
+    });
+
+    if (!pyInfo || pyInfo.missing) {
+      checks.push({
+        id: "python_env",
+        tier: "ready_infer",
+        severity: "FAIL",
+        message: `目标环境 ${effectiveEnvKey} 的 Python 不存在: ${fsMap.PY_CANDIDATE ?? resolveRemotePythonCandidate(target, effectiveEnvKey)}`,
+        hint: `可经用户确认后在服务器创建隔离 Conda 环境 ${envSpec.condaEnv ?? effectiveEnvKey}（CUDA 12.8）。`,
+      });
+    } else {
+      const pkgs = (pyInfo.packages ?? {}) as Record<string, string | null>;
+      const requiredPkgs = effectiveEnvKey === "pcagent-inv"
+        ? ["torch", "cv2", "open3d", "trimesh", "numpy", "scipy"]
+        : ["torch", "numpy", "scipy"];
+      const optionalPkgs = effectiveEnvKey === "pcagent-inv" ? ["warp", "cma", "sam2", "cotracker"] : [];
+      const missingReq = requiredPkgs.filter((k) => !pkgs[k]);
+      const missingOpt = optionalPkgs.filter((k) => !pkgs[k]);
+      checks.push({
+        id: "python_core_deps",
+        tier: "ready_infer",
+        severity: missingReq.length === 0 ? "PASS" : "FAIL",
+        message:
+          missingReq.length === 0
+            ? `${effectiveEnvKey} Python ${pyInfo.version} 核心依赖齐全 (torch ${pkgs.torch})`
+            : `${effectiveEnvKey} Python ${pyInfo.version} 缺少核心依赖: ${missingReq.join(", ")}`,
+        evidence: pyInfo.python,
+        hint: missingReq.length === 0 ? undefined : `请经审批补装 ${missingReq.join(", ")}。`,
+      });
+      if (missingOpt.length > 0) {
+        checks.push({
+          id: "inv_optional_deps",
+          tier: "ready_render",
+          severity: "WARN",
+          message: `${effectiveEnvKey} 缺少可选观测前端包: ${missingOpt.join(", ")}`,
+          hint: "如需完整运行 PhysTwin RGB-D 分割与点跟踪，请按其 5090_env_install.sh 精简栈补装对应包。",
+        });
+      }
+      checks.push({
+        id: "torch_cuda_sm120",
+        tier: "ready_infer",
+        severity: pyInfo.cuda_ok ? "PASS" : "FAIL",
+        message: pyInfo.cuda_ok
+          ? `PyTorch CUDA 实测通过 (${pyInfo.cuda_device}, cap ${Array.isArray(pyInfo.cuda_cap) ? pyInfo.cuda_cap.join(".") : "?"})`
+          : `PyTorch CUDA 实测失败: ${pyInfo.cuda_error ?? "unknown"}`,
+        evidence: pyInfo.cuda_error ?? undefined,
+        hint: pyInfo.cuda_ok ? undefined : "RTX 5090 (sm_120) 需要 CUDA 12.8+ PyTorch wheel。",
+      });
+    }
+
+    if (fsMap.TMUX !== "1") {
+      checks.push({
+        id: "tmux_available",
+        tier: "general",
+        severity: "WARN",
+        message: "未检测到 tmux，后台长任务将回退至 nohup 保活模式",
+      });
+    }
+
+    const envReady = combineTierStatus(checks, "ready_infer");
+    const renderLike = envReady === "FAIL" ? "FAIL" : combineTierStatus(checks, "ready_render");
+    return {
+      targetId: target.id,
+      sshAlias: target.sshAlias,
+      checkedAt,
+      gpuId,
+      envKey: effectiveEnvKey,
+      environmentReady: envReady,
+      gpus,
+      readiness: { ready_infer: envReady, ready_render: renderLike, ready_train: "WARN" },
+      checks,
+      resolvedPython: pyInfo?.python ?? fsMap.PY_CANDIDATE,
+      resolvedNedoDir: target.remoteNedoDir,
+      resolvedRepoDir,
+    };
   }
 
   const nedoExists = fsMap.NEDO_DIR_EXISTS === "1" && fsMap.INFER_PY === "1";
@@ -360,23 +478,58 @@ export function parsePreflightOutput(
     sshAlias: target.sshAlias,
     checkedAt,
     gpuId,
+    envKey: effectiveEnvKey,
+    environmentReady: ready_infer,
     gpus,
     readiness: { ready_infer, ready_render, ready_train },
     checks,
     resolvedPython: pyInfo?.python ?? fsMap.PY_CANDIDATE,
     resolvedNedoDir: target.remoteNedoDir,
+    resolvedRepoDir,
   };
+}
+
+/**
+ * Format a compact human/LLM-readable preflight summary listing EVERY GPU on the host
+ * in one call so models never have to invoke `gpu_preflight` repeatedly on 8-GPU servers.
+ */
+export function formatPreflightSummary(report: PreflightReport): string {
+  const envTag = report.envKey ? `, env=${report.envKey}` : "";
+  const header =
+    report.envKey && report.envKey !== "nedo"
+      ? `Preflight ${report.sshAlias} (GPU ${report.gpuId}${envTag}): env_ready=${report.environmentReady ?? report.readiness.ready_infer}`
+      : `Preflight ${report.sshAlias} (GPU ${report.gpuId}${envTag}): infer=${report.readiness.ready_infer}, render=${report.readiness.ready_render}, train=${report.readiness.ready_train}`;
+
+  const gpuLines: string[] = [];
+  if (report.gpus.length > 0) {
+    const items = report.gpus.map((g) => {
+      const freeGiB = (g.memoryFreeMiB / 1024).toFixed(1);
+      const totalGiB = (g.memoryTotalMiB / 1024).toFixed(1);
+      const usedGiB = (g.memoryUsedMiB / 1024).toFixed(1);
+      const idleTag = g.processes.length === 0 && g.memoryUsedMiB < 1024 ? "IDLE" : `${g.processes.length} procs`;
+      return `GPU ${g.index}: ${g.name} (${usedGiB}/${totalGiB} GiB used, ${freeGiB} GiB free, ${idleTag})`;
+    });
+    gpuLines.push(`All GPUs (${report.gpus.length}):`, ...items.map((line) => `  - ${line}`));
+  }
+
+  return [
+    header,
+    ...gpuLines,
+    ...report.checks.map((c) => `[${c.severity}] (${c.tier}) ${c.message}${c.hint ? ` — ${c.hint}` : ""}`),
+  ].join("\n");
 }
 
 export async function runGpuPreflight(
   target: ComputeTarget,
   transport: RemoteTransport,
   gpuId = target.defaultGpuId,
+  options: { envKey?: string } = {},
 ): Promise<PreflightReport> {
-  const script = buildReadOnlyPreflightScript(target, gpuId);
+  const envKey = options.envKey ?? "nedo";
+  const script = buildReadOnlyPreflightScript(target, gpuId, envKey);
   const res = await transport.exec(target, script, { timeoutMs: 45_000 });
   if (res.exitCode !== 0 && !res.stdout.includes(MARKER_GPU)) {
     throw new Error(`SSH preflight failed on ${target.sshAlias} (exit ${res.exitCode}): ${res.stderr || res.stdout}`);
   }
-  return parsePreflightOutput(target, gpuId, res.stdout);
+  return parsePreflightOutput(target, gpuId, res.stdout, new Date().toISOString(), envKey);
 }

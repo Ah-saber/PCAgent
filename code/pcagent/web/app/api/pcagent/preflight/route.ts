@@ -5,7 +5,7 @@ export const runtime = "nodejs";
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as { targetId?: string; gpuId?: number };
+    const body = (await request.json()) as { targetId?: string; gpuId?: number; envKey?: string };
     if (!body.targetId) {
       return NextResponse.json({ error: "targetId is required" }, { status: 400 });
     }
@@ -15,7 +15,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: `Unknown target: ${body.targetId}` }, { status: 404 });
     }
     const gpuId = typeof body.gpuId === "number" ? body.gpuId : target.defaultGpuId;
-    const report = await runGpuPreflight(target, rt.transport, gpuId);
+    const envKey = typeof body.envKey === "string" && body.envKey.trim() ? body.envKey.trim() : "nedo";
+    const report = await runGpuPreflight(target, rt.transport, gpuId, { envKey });
     return NextResponse.json({ report });
   } catch (err) {
     return NextResponse.json(

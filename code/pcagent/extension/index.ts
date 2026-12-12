@@ -1,13 +1,26 @@
 import { basename } from "node:path";
+import { join } from "node:path";
 import {
   ApprovalGate,
+  CalibrationRunner,
   ComputeTargetStore,
+  NedoClothAdapter,
   NedoRunManager,
+  ObservationStore,
+  PhysicalModelStore,
   WorkbenchEventBus,
   WorkspaceAssetStore,
+  formatPreflightSummary,
   inspectAsset,
   runGpuPreflight,
+  validateObservation,
+  type CalibrationParamSpec,
+  type CalibrationValidationMode,
   type ComputeTarget,
+  type PhysicalBoundarySpec,
+  type PhysicalModelIR,
+  type PhysicalParameterEntry,
+  type PhysicalTaskType,
   type RemoteTransport,
   type WorkbenchCommandAction,
   type WorkbenchTabKey,
@@ -54,6 +67,9 @@ export interface PcagentExtensionDeps {
   runManager: NedoRunManager;
   approvalGate: ApprovalGate;
   assetStore?: WorkspaceAssetStore;
+  observationStore?: ObservationStore;
+  modelStore?: PhysicalModelStore;
+  calibrationRunner?: CalibrationRunner;
   workbenchBus?: WorkbenchEventBus;
   /** Optional override for ssh_exec approval wait timeout in tests. */
   approvalTimeoutMs?: number;
@@ -94,9 +110,10 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       async execute() {
         const targets = deps.targetStore.list();
         const weights = deps.runManager.listWeights();
-        const lines = targets.map(
-          (t) => `- ${t.id} (${t.sshAlias}): defaultGpu=${t.defaultGpuId}, nedoDir=${t.remoteNedoDir}`,
-        );
+        const lines = targets.map((t) => {
+          const envKeys = t.environments ? Object.keys(t.environments).join(",") : "nedo";
+          return `- ${t.id} (${t.sshAlias}): defaultGpu=${t.defaultGpuId}, nedoDir=${t.remoteNedoDir}, envs=[${envKeys}]`;
+        });
         return okResult(
           `Configured Compute Targets (${targets.length}):\n${lines.join("\n")}\nRegistered custom weights: ${weights.length}`,
           { targets, weights },
@@ -109,24 +126,26 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       name: "gpu_preflight",
       label: "GPU Preflight Check",
       description:
-        "Run a strictly READ-ONLY preflight probe on a GPU Compute Target. Reports per-GPU VRAM/processes, RTX 5090 sm_120 PyTorch/Warp CUDA verification, and ready_infer / ready_render / ready_train PASS|WARN|FAIL cards.",
+        "Run a strictly READ-ONLY preflight probe on a GPU Compute Target. Reports ALL GPUs' VRAM/processes in one call, RTX 5090 sm_120 PyTorch/Warp CUDA verification, and readiness for the selected environment key (default 'nedo', or 'pcagent-inv').",
       parameters: {
         type: "object",
         required: ["target_id"],
         properties: {
           target_id: { type: "string", description: "ComputeTarget id or SSH alias (e.g. benzhuang_5090)" },
           gpu_id: { type: "integer", description: "Target GPU index to test (defaults to target defaultGpuId)" },
+          env_key: {
+            type: "string",
+            description: "Remote environment key on this host (default 'nedo'; also supports 'pcagent-inv' or custom keys)",
+          },
         },
       },
       async execute(_id, params) {
         try {
           const target = requireTarget(deps.targetStore, String(params.target_id ?? ""));
           const gpuId = typeof params.gpu_id === "number" ? params.gpu_id : target.defaultGpuId;
-          const report = await runGpuPreflight(target, deps.transport, gpuId);
-          const summary = [
-            `Preflight ${target.sshAlias} (GPU ${report.gpuId}): infer=${report.readiness.ready_infer}, render=${report.readiness.ready_render}, train=${report.readiness.ready_train}`,
-            ...report.checks.map((c) => `[${c.severity}] (${c.tier}) ${c.message}${c.hint ? ` — ${c.hint}` : ""}`),
-          ].join("\n");
+          const envKey = typeof params.env_key === "string" && params.env_key.trim() ? params.env_key.trim() : "nedo";
+          const report = await runGpuPreflight(target, deps.transport, gpuId, { envKey });
+          const summary = formatPreflightSummary(report);
           return okResult(summary, { preflight: report });
         } catch (err) {
           return errResult(`gpu_preflight failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -356,17 +375,25 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       name: "nedo_job_status",
       label: "Check NeDO Run Status",
       description:
-        "Poll remote run liveness/exit status, auto-sync lightweight config/logs/JSONL metrics to the local workspace, register produced weights, and refresh numerical diagnostics.",
+        "Poll remote run liveness/exit status (optionally waiting up to `wait_seconds` server-side until completion so you do not need shell sleep), auto-sync lightweight logs/metrics, register produced weights, and refresh numerical diagnostics.",
       parameters: {
         type: "object",
         required: ["run_id"],
         properties: {
           run_id: { type: "string", description: "PCAgent run_id" },
+          wait_seconds: {
+            type: "number",
+            description: "Optional server-side polling duration in seconds (0..120). Returns early as soon as the run finishes.",
+          },
         },
       },
-      async execute(_id, params) {
+      async execute(_id, params, signal) {
         try {
-          const run = await deps.runManager.getStatus(String(params.run_id));
+          const waitSeconds = typeof params.wait_seconds === "number" ? params.wait_seconds : 0;
+          const run =
+            waitSeconds > 0
+              ? await deps.runManager.waitForStatus(String(params.run_id), { waitSeconds, signal })
+              : await deps.runManager.getStatus(String(params.run_id));
           return okResult(
             `Run ${run.runId}: status=${run.status}, exit=${run.exitCode ?? "running"}, summary=${run.diagnostics?.summary ?? "pending"}`,
             { run },
@@ -647,6 +674,488 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
           `Dispatched workbench command #${event.seq} (${action}${runId ? ` run=${runId}` : ""}${filePath ? ` file=${filePath}` : ""})${syncedNotes.length ? ` [synced: ${syncedNotes.join(", ")}]` : ""}.`,
           { event, synced: syncedNotes },
         );
+      },
+    });
+
+    // 15. Ingest read-only multi-modal Observation bundle (Phase-2 Issue 002)
+    pi.registerTool({
+      name: "pcagent_ingest_observation",
+      label: "Ingest Read-Only Observation",
+      description:
+        "Register a local RGB-D / video / 3D-track observation directory or file into the read-only `pcagent_workspace/observations/` store with SHA-256 integrity hashes and modality extraction. Refuses silent overwrite of existing observation IDs.",
+      parameters: {
+        type: "object",
+        required: ["source_path"],
+        properties: {
+          source_path: { type: "string", description: "Existing local directory or file path of raw observation data" },
+          observation_id: { type: "string", description: "Optional explicit immutable observation ID" },
+          name: { type: "string", description: "Optional human-readable observation name" },
+          task_hint: { type: "string", enum: ["cloth", "elastic", "fluid", "plastic"] },
+          metadata: {
+            type: "object",
+            description: "Optional measured metadata (e.g. mass_kg, density, thickness_m, fps)",
+          },
+          notes: { type: "string" },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.observationStore) {
+          return errResult("ObservationStore is not configured in this runtime.");
+        }
+        try {
+          const record = deps.observationStore.ingest({
+            sourcePath: String(params.source_path ?? "").trim(),
+            observationId: typeof params.observation_id === "string" ? params.observation_id.trim() || undefined : undefined,
+            name: typeof params.name === "string" ? params.name.trim() || undefined : undefined,
+            taskHint: typeof params.task_hint === "string" ? (params.task_hint as PhysicalTaskType) : undefined,
+            metadata: params.metadata && typeof params.metadata === "object" ? (params.metadata as Record<string, unknown>) : undefined,
+            notes: typeof params.notes === "string" ? params.notes : undefined,
+          });
+          deps.workbenchBus?.emit({
+            action: "observations_updated",
+            message: `已登记只读观测包 ${record.observationId}`,
+          });
+          const m = record.modalities;
+          return okResult(
+            `Ingested read-only Observation ${record.observationId} (${record.name}): files=${m.totalFiles}, rgbFrames=${m.rgbFrameCount}, rgbVideos=${m.rgbVideoFiles.length}, depthFrames=${m.depthFrameCount}, calibration=${m.hasCalibration}, tracks=${m.hasTracks}, action=${m.hasActionTrajectory}, density=${m.measuredDensity ?? "missing"}, mass_kg=${m.measuredMassKg ?? "missing"}`,
+            { observation: record },
+          );
+        } catch (err) {
+          return errResult(`pcagent_ingest_observation failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    // 16. List read-only Observations (Phase-2 Issue 002)
+    pi.registerTool({
+      name: "pcagent_list_observations",
+      label: "List Read-Only Observations",
+      description: "List registered read-only multi-modal Observation bundles in `pcagent_workspace/observations/`.",
+      parameters: {
+        type: "object",
+        properties: {
+          task_hint: { type: "string", enum: ["cloth", "elastic", "fluid", "plastic"] },
+          query: { type: "string" },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.observationStore) {
+          return errResult("ObservationStore is not configured in this runtime.");
+        }
+        const items = deps.observationStore.list({
+          taskHint: typeof params.task_hint === "string" ? (params.task_hint as PhysicalTaskType) : undefined,
+          query: typeof params.query === "string" ? params.query : undefined,
+        });
+        if (items.length === 0) {
+          return okResult(`No observations registered in ${deps.observationStore.spec.observationsDir}.`, {
+            observations: [],
+          });
+        }
+        const lines = items.map(
+          (o) =>
+            `- [${o.observationId}] ${o.name} (task=${o.taskHint ?? "unspecified"}, files=${o.modalities.totalFiles}, rgb=${o.modalities.rgbFrameCount}, depth=${o.modalities.depthFrameCount}, calib=${o.modalities.hasCalibration}, tracks=${o.modalities.hasTracks}, confirmations=${o.confirmations.length})`,
+        );
+        return okResult(`Registered Observations (${items.length}):\n${lines.join("\n")}`, { observations: items });
+      },
+    });
+
+    // 17. Validate Observation missing items & record explicit user confirmations (Phase-2 Issue 002)
+    pi.registerTool({
+      name: "pcagent_validate_observation",
+      label: "Validate Observation Contract",
+      description:
+        "Validate a registered Observation against physical/geometric requirements for cloth|elastic|fluid|plastic, surfacing all hard_gap and prior_eligible missing items with physical risks. Optionally records explicit user confirmations ONLY AFTER the user has confirmed prior assumptions or provided measured values.",
+      parameters: {
+        type: "object",
+        required: ["observation_id"],
+        properties: {
+          observation_id: { type: "string", description: "Registered observationId" },
+          task_type: { type: "string", enum: ["cloth", "elastic", "fluid", "plastic"] },
+          confirmations: {
+            type: "array",
+            description: "ONLY supply after the user has explicitly confirmed each missing item.",
+            items: {
+              type: "object",
+              required: ["gap_id", "field", "decision"],
+              properties: {
+                gap_id: { type: "string" },
+                field: { type: "string" },
+                decision: { type: "string", enum: ["accept_prior", "provide_measured", "acknowledge_gap"] },
+                value: {},
+                unit: { type: "string" },
+                confirmed_by: { type: "string" },
+                note: { type: "string" },
+              },
+            },
+          },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.observationStore) {
+          return errResult("ObservationStore is not configured in this runtime.");
+        }
+        try {
+          const obsId = String(params.observation_id ?? "").trim();
+          let obs = deps.observationStore.get(obsId);
+          if (!obs) return errResult(`Observation not found: ${obsId}`);
+
+          if (Array.isArray(params.confirmations)) {
+            for (const raw of params.confirmations as Array<Record<string, unknown>>) {
+              obs = deps.observationStore.recordConfirmation(obsId, {
+                gapId: String(raw.gap_id ?? ""),
+                field: String(raw.field ?? ""),
+                decision: String(raw.decision ?? "accept_prior") as "accept_prior" | "provide_measured" | "acknowledge_gap",
+                confirmedBy: typeof raw.confirmed_by === "string" ? raw.confirmed_by : "user",
+                value: typeof raw.value === "number" || typeof raw.value === "string" ? raw.value : undefined,
+                unit: typeof raw.unit === "string" ? raw.unit : undefined,
+                note: typeof raw.note === "string" ? raw.note : undefined,
+              });
+            }
+            deps.workbenchBus?.emit({
+              action: "observations_updated",
+              message: `已记录观测 ${obsId} 的用户确认决策`,
+            });
+          }
+
+          const taskType = (typeof params.task_type === "string" ? params.task_type : obs.taskHint ?? "cloth") as PhysicalTaskType;
+          const report = validateObservation(obs, taskType);
+          const lines = [
+            report.summary,
+            ...report.missingItems.map(
+              (g) =>
+                `- [${g.severity}] (${g.id} / ${g.field}) ${g.title} | 风险: ${g.physicalRisk} | 建议: ${g.suggestedResolution}${
+                  g.suggestedPrior ? ` [先验参考: ${g.suggestedPrior.value}${g.suggestedPrior.unit ? ` ${g.suggestedPrior.unit}` : ""}]` : ""
+                }`,
+            ),
+          ];
+          return okResult(lines.join("\n"), { observation: obs, validation: report });
+        } catch (err) {
+          return errResult(`pcagent_validate_observation failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    // 18. Create immutable Physical Model IR (Phase-2 Issue 003)
+    pi.registerTool({
+      name: "pcagent_create_model",
+      label: "Create Physical Model IR",
+      description:
+        "Create a validated, immutable versioned Physical Model IR (`pm_<task>_<slug>_v<N>`) in `pcagent_workspace/models/` for cloth|elastic|fluid|plastic. Enforces physical bounds and the strict Provenance gate: any `prior` parameter MUST carry `userConfirmedAt` (or match an explicit confirmation on the linked observation).",
+      parameters: {
+        type: "object",
+        required: ["slug", "task_type", "parameters"],
+        properties: {
+          slug: { type: "string", description: "Short identifier slug (e.g. cotton-towel)" },
+          task_type: { type: "string", enum: ["cloth", "elastic", "fluid", "plastic"] },
+          name: { type: "string" },
+          observation_id: { type: "string", description: "Optional linked Observation ID" },
+          parameters: {
+            type: "object",
+            description: "Map of physical parameters with { value, unit, provenance, source, userConfirmedAt? }",
+          },
+          geometry: { type: "object", description: "Discretization metadata and optional inline cloth mesh" },
+          boundary: { type: "object", description: "Boundary condition spec (mode, groundHeight, timestamps, graspTracks)" },
+          solver_defaults: { type: "object" },
+          note: { type: "string" },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.modelStore) {
+          return errResult("PhysicalModelStore is not configured in this runtime.");
+        }
+        try {
+          const taskType = String(params.task_type ?? "cloth") as PhysicalTaskType;
+          const obsId = typeof params.observation_id === "string" && params.observation_id.trim() ? params.observation_id.trim() : undefined;
+          const obs = obsId && deps.observationStore ? deps.observationStore.get(obsId) ?? undefined : undefined;
+          const defaultDiscretization: PhysicalModelIR["geometry"]["discretization"] =
+            taskType === "cloth" ? "tri_shell" : taskType === "elastic" ? "tet_mesh" : "particles";
+          const geometry =
+            params.geometry && typeof params.geometry === "object"
+              ? (params.geometry as PhysicalModelIR["geometry"])
+              : { discretization: defaultDiscretization };
+          const boundary: PhysicalBoundarySpec =
+            params.boundary && typeof params.boundary === "object"
+              ? (params.boundary as PhysicalBoundarySpec)
+              : { mode: "free_drop" };
+
+          const model = deps.modelStore.create({
+            slug: String(params.slug ?? "model"),
+            taskType,
+            name: typeof params.name === "string" ? params.name : undefined,
+            parameters: (params.parameters ?? {}) as Record<string, PhysicalParameterEntry>,
+            geometry,
+            boundary,
+            lineage: {
+              ...(obsId ? { observationId: obsId } : {}),
+              ...(typeof params.note === "string" ? { note: params.note } : {}),
+            },
+            solverDefaults:
+              params.solver_defaults && typeof params.solver_defaults === "object"
+                ? (params.solver_defaults as PhysicalModelIR["solverDefaults"])
+                : undefined,
+            observation: obs,
+          });
+          deps.workbenchBus?.emit({
+            action: "models_updated",
+            message: `已创建物理模型 ${model.modelId}`,
+          });
+          const paramSummary = Object.entries(model.parameters)
+            .map(([k, v]) => `${k}=${v.value} ${v.unit} [${v.provenance}]`)
+            .join(", ");
+          return okResult(`Created Physical Model ${model.modelId} (${model.taskType}): ${paramSummary}`, { model });
+        } catch (err) {
+          return errResult(`pcagent_create_model failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    // 19. List Physical Model IR versions (Phase-2 Issue 003)
+    pi.registerTool({
+      name: "pcagent_list_models",
+      label: "List Physical Model IRs",
+      description: "List immutable versioned Physical Model IRs stored in `pcagent_workspace/models/` with provenance provenance tags.",
+      parameters: {
+        type: "object",
+        properties: {
+          task_type: { type: "string", enum: ["cloth", "elastic", "fluid", "plastic"] },
+          observation_id: { type: "string" },
+          slug: { type: "string" },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.modelStore) {
+          return errResult("PhysicalModelStore is not configured in this runtime.");
+        }
+        const models = deps.modelStore.list({
+          taskType: typeof params.task_type === "string" ? (params.task_type as PhysicalTaskType) : undefined,
+          observationId: typeof params.observation_id === "string" ? params.observation_id : undefined,
+          slug: typeof params.slug === "string" ? params.slug : undefined,
+        });
+        if (models.length === 0) {
+          return okResult(`No Physical Models stored in ${deps.modelStore.spec.modelsDir}.`, { models: [] });
+        }
+        const lines = models.map((m) => {
+          const summary = Object.entries(m.parameters)
+            .map(([k, v]) => `${k}=${v.value}[${v.provenance}]`)
+            .join(", ");
+          return `- [${m.modelId}] (${m.taskType}, obs=${m.lineage.observationId ?? "none"}, parent=${m.lineage.parentModelId ?? "root"}) ${summary}`;
+        });
+        return okResult(`Physical Models (${models.length}):\n${lines.join("\n")}`, { models });
+      },
+    });
+
+    // 20. Explicitly confirm prior or override measured values on a Physical Model (Phase-2 Issue 003)
+    pi.registerTool({
+      name: "pcagent_confirm_prior",
+      label: "Confirm Prior / Override Measured on Physical Model",
+      description:
+        "Create a new immutable Physical Model version by explicitly confirming prior parameter(s) (stamping userConfirmedAt) or upgrading parameter(s) to measured values (set mode='override_measured'). ONLY call after explicit user confirmation.",
+      parameters: {
+        type: "object",
+        required: ["model_id", "updates"],
+        properties: {
+          model_id: { type: "string", description: "Parent modelId to branch a new immutable version from" },
+          mode: {
+            type: "string",
+            enum: ["confirm_prior", "override_measured"],
+            description: "Defaults to 'confirm_prior'; use 'override_measured' when upgrading with real measurements",
+          },
+          updates: {
+            type: "object",
+            description: "Map of parameter key -> { value, unit?, note?, confirmedBy? }",
+          },
+          note: { type: "string" },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.modelStore) {
+          return errResult("PhysicalModelStore is not configured in this runtime.");
+        }
+        try {
+          const parentId = String(params.model_id ?? "").trim();
+          const mode = String(params.mode ?? "confirm_prior");
+          const updates = (params.updates ?? {}) as Record<string, { value: number; unit?: string; note?: string; confirmedBy?: string }>;
+          const note = typeof params.note === "string" ? params.note : undefined;
+          const nextModel =
+            mode === "override_measured"
+              ? deps.modelStore.overrideMeasured(parentId, updates, note)
+              : deps.modelStore.confirmPrior(parentId, updates, note);
+          deps.workbenchBus?.emit({
+            action: "models_updated",
+            message: `已生成新版物理模型 ${nextModel.modelId}`,
+          });
+          return okResult(
+            `Created new immutable model version ${nextModel.modelId} from ${parentId} (mode=${mode}).`,
+            { model: nextModel },
+          );
+        } catch (err) {
+          return errResult(`pcagent_confirm_prior failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    // 21. Compile Cloth Physical Model IR to deterministic NeDO bundle (Phase-2 Issue 003)
+    pi.registerTool({
+      name: "pcagent_compile_model",
+      label: "Compile Physical Model to Solver Bundle",
+      description:
+        "Deterministically compile a validated Cloth Physical Model IR into a NeDO-ready sequence directory (`garment.npz`, `body.npz`, `plan.yaml`) and verify all outputs byte-level.",
+      parameters: {
+        type: "object",
+        required: ["model_id"],
+        properties: {
+          model_id: { type: "string", description: "Registered PhysicalModelIR modelId" },
+          output_dir: { type: "string", description: "Optional local output directory (defaults to models/<modelId>/compiled/nedo)" },
+          remote_base_config: { type: "string", description: "Optional base_config path to embed in plan.yaml" },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.modelStore) {
+          return errResult("PhysicalModelStore is not configured in this runtime.");
+        }
+        try {
+          const modelId = String(params.model_id ?? "").trim();
+          const model = deps.modelStore.get(modelId);
+          if (!model) return errResult(`PhysicalModelIR not found: ${modelId}`);
+
+          const adapter = new NedoClothAdapter();
+          if (!adapter.supports(model)) {
+            return errResult(
+              `No compiler adapter currently active for taskType="${model.taskType}" (Phase-2 first slice compiles "cloth" -> NeDO).`,
+            );
+          }
+
+          const outDir =
+            typeof params.output_dir === "string" && params.output_dir.trim()
+              ? params.output_dir.trim()
+              : join(deps.modelStore.spec.modelsDir, model.modelId, "compiled", "nedo");
+          const bundle = adapter.compile(model, outDir, {
+            remoteBaseConfigPath: typeof params.remote_base_config === "string" ? params.remote_base_config : undefined,
+          });
+          const fileList = bundle.files.map((f) => `${f.name} (${f.kind}, ${f.sizeBytes} B)`).join(", ");
+          return okResult(
+            `Compiled ${model.modelId} -> ${bundle.solver} at ${bundle.outputDir}: ${fileList}`,
+            { bundle },
+          );
+        } catch (err) {
+          return errResult(`pcagent_compile_model failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    // 22. Submit hot single-process NeDO-Shell CMA-ES cloth calibration (Phase-2 Issue 004)
+    pi.registerTool({
+      name: "pcagent_submit_calibration",
+      label: "Submit NeDO-Shell CMA-ES Calibration",
+      description:
+        "Submit a hot single-process bounded log10 CMA-ES cloth calibration run on a remote RTX 5090 `nedo` environment. Enforces the Provenance gate on the input Physical Model IR, creates a non-overwriting `calibrate_*` run, and evaluates full_sequence by default (optional holdout or cross_trajectory).",
+      parameters: {
+        type: "object",
+        required: ["target_id", "model_id", "obs_tracks_path"],
+        properties: {
+          target_id: { type: "string", description: "ComputeTarget id or SSH alias" },
+          gpu_id: { type: "integer", description: "Explicit CUDA_VISIBLE_DEVICES GPU index" },
+          model_id: { type: "string", description: "Validated Cloth PhysicalModelIR modelId" },
+          obs_tracks_path: { type: "string", description: "Local path to observed 3D cloth tracks (.npz or .json)" },
+          observation_id: { type: "string" },
+          case_name: { type: "string" },
+          weights_path: { type: "string", description: "Remote NeDO weights path (defaults to checkpoints/2026-12-05.pt)" },
+          params: {
+            type: "array",
+            description: "Optional 1-4 calibration parameters [{ name, min, max, initial? }]",
+            items: {
+              type: "object",
+              required: ["name", "min", "max"],
+              properties: {
+                name: { type: "string", enum: ["edge_ke", "tri_ke", "tri_ka", "friction"] },
+                min: { type: "number" },
+                max: { type: "number" },
+                initial: { type: "number" },
+              },
+            },
+          },
+          max_evals: { type: "integer", description: "Maximum candidate evaluations including prior baseline (default 24)" },
+          population_size: { type: "integer" },
+          validation_mode: { type: "string", enum: ["full_sequence", "holdout", "cross_trajectory"] },
+          holdout_ratio: { type: "number", description: "Holdout fraction when validation_mode='holdout' (e.g. 0.2)" },
+          cross_trajectory_path: { type: "string", description: "Local path to held-out trajectory when validation_mode='cross_trajectory'" },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.calibrationRunner) {
+          return errResult("CalibrationRunner is not configured in this runtime.");
+        }
+        try {
+          const run = await deps.calibrationRunner.submitClothCalibration({
+            targetId: String(params.target_id ?? ""),
+            gpuId: typeof params.gpu_id === "number" ? params.gpu_id : undefined,
+            modelId: String(params.model_id ?? ""),
+            obsTracksPath: String(params.obs_tracks_path ?? ""),
+            observationId: typeof params.observation_id === "string" ? params.observation_id : undefined,
+            caseName: typeof params.case_name === "string" ? params.case_name : undefined,
+            weightsPath: typeof params.weights_path === "string" ? params.weights_path : undefined,
+            params: Array.isArray(params.params) ? (params.params as CalibrationParamSpec[]) : undefined,
+            maxEvals: typeof params.max_evals === "number" ? params.max_evals : undefined,
+            populationSize: typeof params.population_size === "number" ? params.population_size : undefined,
+            validationMode: typeof params.validation_mode === "string"
+              ? (params.validation_mode as CalibrationValidationMode)
+              : undefined,
+            holdoutRatio: typeof params.holdout_ratio === "number" ? params.holdout_ratio : undefined,
+            crossTrajectoryPath:
+              typeof params.cross_trajectory_path === "string" ? params.cross_trajectory_path : undefined,
+          });
+          return okResult(
+            `Submitted Cloth calibration run ${run.runId} for model ${run.modelId} on ${run.sshAlias} GPU ${run.gpuId} (PID ${run.remotePid}).`,
+            { run },
+          );
+        } catch (err) {
+          return errResult(`pcagent_submit_calibration failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    // 23. Poll calibration status, convergence metrics, and dual acceptance gate (Phase-2 Issue 004)
+    pi.registerTool({
+      name: "pcagent_calibration_status",
+      label: "Check Calibration Run Status",
+      description:
+        "Poll a running or finished Cloth calibration run (optionally waiting up to `wait_seconds` server-side), sync live `calibration.jsonl` convergence rows, evaluate the dual acceptance gate (strict error improvement + no critical NeDO diagnostics), and auto-promote an immutable `optimized` Physical Model version when passed.",
+      parameters: {
+        type: "object",
+        required: ["run_id"],
+        properties: {
+          run_id: { type: "string", description: "Calibration run_id (`calibrate_*`)" },
+          wait_seconds: { type: "number", description: "Optional server-side polling duration in seconds (0..120)" },
+        },
+      },
+      async execute(_id, params, signal) {
+        if (!deps.calibrationRunner) {
+          return errResult("CalibrationRunner is not configured in this runtime.");
+        }
+        try {
+          const runId = String(params.run_id ?? "");
+          const waitSeconds = typeof params.wait_seconds === "number" ? params.wait_seconds : 0;
+          const run =
+            waitSeconds > 0
+              ? await deps.calibrationRunner.waitForCalibration(runId, { waitSeconds, signal })
+              : await deps.calibrationRunner.pollCalibration(runId);
+          const cal = run.calibration;
+          const lines = [
+            `Calibration ${run.runId}: status=${run.status}, evals=${cal?.totalEvals ?? 0}${cal?.promotedModelId ? `, promotedModel=${cal.promotedModelId}` : ""}`,
+          ];
+          if (cal) {
+            lines.push(
+              `Baseline: chamfer=${cal.priorBaseline.chamferMm}mm, rmse=${cal.priorBaseline.trackedRmseMm}mm, obj=${cal.priorBaseline.objective}mm`,
+              `Best: chamfer=${cal.bestCandidate.chamferMm}mm, rmse=${cal.bestCandidate.trackedRmseMm}mm, obj=${cal.bestCandidate.objective}mm (improved=${cal.improvedOverBaseline}, diagPassed=${cal.diagnosticsPassed})`,
+            );
+            if (cal.rejectionReasons.length > 0) {
+              lines.push(`Rejection reasons: ${cal.rejectionReasons.join("; ")}`);
+            }
+          }
+          return okResult(lines.join("\n"), { run });
+        } catch (err) {
+          return errResult(`pcagent_calibration_status failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
       },
     });
   };

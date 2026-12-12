@@ -47,10 +47,14 @@ export function classifyAssetCategory(fileName: string): WorkspaceAssetCategory 
 
 export function ensureWorkspaceLayout(rootDir: string): WorkspaceSpec {
   const absRoot = resolve(rootDir);
+  const observationsDir = join(absRoot, "observations");
+  const modelsDir = join(absRoot, "models");
   const assetsDir = join(absRoot, "assets");
   const runsDir = join(absRoot, "runs");
 
   mkdirSync(absRoot, { recursive: true });
+  mkdirSync(observationsDir, { recursive: true });
+  mkdirSync(modelsDir, { recursive: true });
   mkdirSync(assetsDir, { recursive: true });
   mkdirSync(runsDir, { recursive: true });
   for (const cat of ["configs", "meshes", "weights", "media", "other"] as const) {
@@ -60,10 +64,14 @@ export function ensureWorkspaceLayout(rootDir: string): WorkspaceSpec {
   const spec: WorkspaceSpec = {
     schemaVersion: "pcagent.workspace/v1",
     rootDir: absRoot,
+    observationsDir,
+    modelsDir,
     assetsDir,
     runsDir,
     manifestFiles: {
       workspace: join(absRoot, "workspace.json"),
+      observations: join(observationsDir, "manifest.json"),
+      models: join(modelsDir, "manifest.json"),
       assets: join(assetsDir, "manifest.json"),
       runsIndex: join(runsDir, "index.json"),
       weights: join(absRoot, "weights.json"),
@@ -78,8 +86,10 @@ export function ensureWorkspaceLayout(rootDir: string): WorkspaceSpec {
         {
           schemaVersion: spec.schemaVersion,
           description:
-            "PCAgent unified workspace storing categorized simulation assets (assets/manifest.json), immutable solver runs (runs/<run_id>/), weights, and compute targets.",
+            "PCAgent unified workspace storing read-only observations (observations/), versioned Physical Model IRs (models/), categorized simulation assets (assets/), immutable solver runs (runs/), weights, and compute targets.",
           directories: {
+            observations: "observations/<obs_id>/raw/ + observations/manifest.json",
+            models: "models/<model_id>/model.json + models/manifest.json",
             assets: "assets/{configs,meshes,weights,media,other}",
             runs: "runs/<kind>_<case>_<timestamp>_<id>/",
           },
@@ -90,6 +100,12 @@ export function ensureWorkspaceLayout(rootDir: string): WorkspaceSpec {
       ),
       "utf8",
     );
+  }
+  if (!existsSync(spec.manifestFiles.observations)) {
+    writeFileSync(spec.manifestFiles.observations, "[]\n", "utf8");
+  }
+  if (!existsSync(spec.manifestFiles.models)) {
+    writeFileSync(spec.manifestFiles.models, "[]\n", "utf8");
   }
   if (!existsSync(spec.manifestFiles.assets)) {
     writeFileSync(spec.manifestFiles.assets, "[]\n", "utf8");
