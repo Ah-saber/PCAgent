@@ -1,9 +1,11 @@
 import type {
+  ObservationConfirmedItem,
   ObservationGapItem,
   ObservationRecord,
   ObservationValidationReport,
   PhysicalTaskType,
 } from "../types.ts";
+import { inspectObservationRuntimeModalities } from "./observation-store.ts";
 
 const DENSITY_PRIORS: Record<PhysicalTaskType, { value: number; unit: string; basis: string }> = {
   cloth: {
@@ -28,6 +30,44 @@ const DENSITY_PRIORS: Record<PhysicalTaskType, { value: number; unit: string; ba
   },
 };
 
+function getCanonicalGapMeta(gapId: string, taskType: PhysicalTaskType): { title: string; physicalRisk: string } {
+  switch (gapId) {
+    case "missing_density":
+      return {
+        title: taskType === "cloth" ? "缺少实测布料面密度或总质量" : "缺少实测材料密度或总质量",
+        physicalRisk:
+          "惯性/重力项与弹性恢复力存在质量-刚度耦合（k/ρ 尺度简并）：缺少密度锚定时，单独从视觉运动反演出的刚度参数仅代表相对比值而非唯一物理绝对值。",
+      };
+    case "missing_thickness":
+      return {
+        title: "缺少布料实测厚度（用于弯曲刚度参考）",
+        physicalRisk:
+          "薄壳弯曲刚度与厚度立方相关；在 NeDO 显式 edge_ke 参数化下可由校准吸收，但跨几何泛化仍建议记录厚度。",
+      };
+    case "missing_action_trajectory":
+      return {
+        title: "未检测到抓手/控制点外力轨迹",
+        physicalRisk:
+          "如果真实观测包含机械臂夹持或手部拖拽，缺失边界位移驱动会使仿真无法复现外力，从而导致反演出的刚度参数严重失真。",
+      };
+    case "missing_fluid_viscosity":
+      return {
+        title: "缺少流体动力学黏度实测值",
+        physicalRisk: "未给定黏度初值会影响 SPH 粘滞耗散项校准起点。",
+      };
+    case "missing_yield_stress":
+      return {
+        title: "缺少弹塑性屈服应力先验/实测值",
+        physicalRisk: "屈服阈值决定材料何时从弹性回弹转为永久塑性变形，缺失时易与杨氏模量混淆。",
+      };
+    default:
+      return {
+        title: `已确认观测缺口 (${gapId})`,
+        physicalRisk: "该项原为观测缺失物理量，当前按用户确认决策参与建模。",
+      };
+  }
+}
+
 /**
  * Evaluate a read-only Observation bundle against task-specific physical & geometric requirements.
  * NEVER auto-fills unconfirmed priors: surfaces every missing item, its physical risk,
@@ -37,7 +77,7 @@ export function validateObservation(
   obs: ObservationRecord,
   taskType: PhysicalTaskType = obs.taskHint ?? "cloth",
 ): ObservationValidationReport {
-  const m = obs.modalities;
+  const { modalities: m, inspectedTracks } = inspectObservationRuntimeModalities(obs);
   const allGaps: ObservationGapItem[] = [];
 
   // 1. Visual or 3D motion evidence
@@ -164,6 +204,14 @@ export function validateObservation(
     });
   }
 
+  const gapById = new Map(allGaps.map((g) => [g.id, g]));
+  const latestConfirmationByGap = new Map<string, (typeof obs.confirmations)[number]>();
+  for (const c of obs.confirmations ?? []) {
+    if (c.decision === "accept_prior" || c.decision === "provide_measured" || c.decision === "acknowledge_gap") {
+      latestConfirmationByGap.set(c.gapId, c);
+    }
+  }
+
   const confirmedGapIds = Array.from(
     new Set(
       (obs.confirmations ?? [])
@@ -173,6 +221,25 @@ export function validateObservation(
   );
   const confirmedSet = new Set(confirmedGapIds);
 
+  const confirmedItems: ObservationConfirmedItem[] = Array.from(latestConfirmationByGap.values()).map((c) => {
+    const gap = gapById.get(c.gapId);
+    const meta = gap
+      ? { title: gap.title, physicalRisk: gap.physicalRisk }
+      : getCanonicalGapMeta(c.gapId, taskType);
+    return {
+      gapId: c.gapId,
+      field: c.field,
+      title: meta.title,
+      physicalRisk: meta.physicalRisk,
+      decision: c.decision,
+      ...(c.value !== undefined ? { value: c.value } : {}),
+      ...(c.unit ? { unit: c.unit } : {}),
+      confirmedAt: c.confirmedAt,
+      confirmedBy: c.confirmedBy,
+      ...(c.note ? { note: c.note } : {}),
+    };
+  });
+
   const blockingGaps = allGaps.filter((g) => g.severity === "hard_gap");
   const priorEligibleGaps = allGaps.filter((g) => g.severity === "prior_eligible" && !confirmedSet.has(g.id));
   const missingItems = [...blockingGaps, ...priorEligibleGaps];
@@ -180,7 +247,7 @@ export function validateObservation(
 
   let summary: string;
   if (readyForModeling) {
-    summary = `观测 ${obs.observationId} (${taskType}) 已通过缺失项校验（已确认先验 ${confirmedGapIds.length} 项），可进入 Physical Model 建模。`;
+    summary = `观测 ${obs.observationId} (${taskType}) 已通过缺失项校验（已确认先验/实测 ${confirmedGapIds.length} 项），可进入 Physical Model 建模。`;
   } else if (blockingGaps.length > 0) {
     summary = `观测 ${obs.observationId} (${taskType}) 存在 ${blockingGaps.length} 项硬缺口（${blockingGaps.map((g) => g.field).join(", ")}）和 ${priorEligibleGaps.length} 项待确认先验；须先补齐硬缺口。`;
   } else {
@@ -196,6 +263,79 @@ export function validateObservation(
     priorEligibleGaps,
     missingItems,
     confirmedGapIds,
+    confirmedItems,
+    effectiveModalities: m,
+    inspectedTracks,
     summary,
   };
+}
+
+/**
+ * Format a complete, self-contained human/LLM-readable observation validation report
+ * so the agent never needs to grep source code or invoke local Python to answer missing-item/risk questions.
+ */
+export function formatObservationValidationText(
+  obs: ObservationRecord,
+  report: ObservationValidationReport,
+): string {
+  const m = report.effectiveModalities ?? obs.modalities;
+  const lines: string[] = [report.summary];
+
+  // 1. Detected modalities & metadata summary
+  const modalityParts = [
+    `files=${m.totalFiles}`,
+    `rgb=${m.rgbFrameCount} frames (${m.rgbCameras} cam)${m.rgbVideoFiles.length ? `, videos=${m.rgbVideoFiles.length}` : ""}`,
+    `depth=${m.depthFrameCount} frames (${m.depthCameras} cam)`,
+    `calibration=${m.hasCalibration ? m.calibrationFiles.join(",") || "yes" : "no"}`,
+    `tracks=${m.hasTracks ? m.trackFiles.join(",") || "yes" : "no"}`,
+    `actionTrajectory=${m.hasActionTrajectory ? m.actionFiles.join(",") || "yes" : "no"}`,
+  ];
+  if (m.trackFrameCount !== undefined) modalityParts.push(`trackFrames=${m.trackFrameCount}`);
+  if (m.fps !== undefined) modalityParts.push(`fps=${m.fps}`);
+  if (m.resolution) modalityParts.push(`resolution=${m.resolution[0]}x${m.resolution[1]}`);
+  if (m.measuredDensity !== undefined) modalityParts.push(`measuredDensity=${m.measuredDensity}`);
+  if (m.measuredMassKg !== undefined) modalityParts.push(`measuredMassKg=${m.measuredMassKg}`);
+  if (m.measuredThicknessM !== undefined) modalityParts.push(`measuredThicknessM=${m.measuredThicknessM}`);
+
+  lines.push(`已检测模态: ${modalityParts.join(" | ")}`);
+  lines.push(`原始目录 (只读): ${obs.rawDir}`);
+
+  if (report.inspectedTracks && report.inspectedTracks.length > 0) {
+    lines.push("三维轨迹/网格明细（零 Python 直读）:");
+    for (const item of report.inspectedTracks) {
+      lines.push(`- ${item}`);
+    }
+  }
+
+  // 2. Pending unconfirmed gaps
+  if (report.missingItems.length > 0) {
+    lines.push(`未确认缺失项 (${report.missingItems.length}):`);
+    for (const g of report.missingItems) {
+      lines.push(
+        `- [${g.severity}] (${g.id} / ${g.field}) ${g.title} | 物理风险: ${g.physicalRisk} | 建议: ${g.suggestedResolution}${
+          g.suggestedPrior
+            ? ` [先验参考: ${g.suggestedPrior.value}${g.suggestedPrior.unit ? ` ${g.suggestedPrior.unit}` : ""} — ${g.suggestedPrior.basis}]`
+            : ""
+        }`,
+      );
+    }
+  } else {
+    lines.push("未确认缺失项: 0 项（当前无未确认的几何硬缺口或待确认先验）。");
+  }
+
+  // 3. Previously confirmed gaps & their original physical risks (always shown!)
+  if (report.confirmedItems.length > 0) {
+    lines.push(`已确认缺失项历史记录 (${report.confirmedItems.length} 项；原观测未实测，以下为原始物理风险与当前确认值):`);
+    for (const c of report.confirmedItems) {
+      const valStr =
+        c.value !== undefined ? `${c.value}${c.unit ? ` ${c.unit}` : ""}` : "未指定数值";
+      lines.push(
+        `- [已确认: ${c.decision}] (${c.gapId} / ${c.field}) ${c.title} | 当前确认值: ${valStr} (by ${c.confirmedBy} @ ${c.confirmedAt}) | 原始物理风险: ${c.physicalRisk}${
+          c.note ? ` | 备注: ${c.note}` : ""
+        }`,
+      );
+    }
+  }
+
+  return lines.join("\n");
 }

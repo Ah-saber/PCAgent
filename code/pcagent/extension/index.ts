@@ -10,8 +10,10 @@ import {
   PhysicalModelStore,
   WorkbenchEventBus,
   WorkspaceAssetStore,
+  formatObservationValidationText,
   formatPreflightSummary,
   inspectAsset,
+  inspectObservationRuntimeModalities,
   runGpuPreflight,
   validateObservation,
   type CalibrationParamSpec,
@@ -229,9 +231,9 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
     // 4. Local asset inspector (Issue 004)
     pi.registerTool({
       name: "nedo_inspect_asset",
-      label: "Inspect Local NeDO Asset",
+      label: "Inspect Local Asset (Zero-Python)",
       description:
-        "Inspect a local .npz (garment/body/tet/rollout), .yaml, or .pt asset file without requiring Python, returning vertex/face/tet counts, config fields, or checkpoint metadata.",
+        "Inspect a local .npz (obs_tracks/garment/body/tet/rollout), .npy, .yaml, or .pt file purely in Node.js without Python, returning exact array shapes/dtypes, vertex/face/tet/frame counts, config fields, or checkpoint metadata. ALWAYS use this instead of running local `python` on Windows.",
       parameters: {
         type: "object",
         required: ["local_path"],
@@ -753,10 +755,10 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
             observations: [],
           });
         }
-        const lines = items.map(
-          (o) =>
-            `- [${o.observationId}] ${o.name} (task=${o.taskHint ?? "unspecified"}, files=${o.modalities.totalFiles}, rgb=${o.modalities.rgbFrameCount}, depth=${o.modalities.depthFrameCount}, calib=${o.modalities.hasCalibration}, tracks=${o.modalities.hasTracks}, confirmations=${o.confirmations.length})`,
-        );
+        const lines = items.map((o) => {
+          const { modalities: m } = inspectObservationRuntimeModalities(o);
+          return `- [${o.observationId}] ${o.name} (task=${o.taskHint ?? "unspecified"}, files=${m.totalFiles}, rgb=${m.rgbFrameCount}, depth=${m.depthFrameCount}, calib=${m.hasCalibration}, tracks=${m.hasTracks}${m.trackFrameCount ? `/${m.trackFrameCount}f` : ""}, action=${m.hasActionTrajectory}, confirmations=${o.confirmations.length})`;
+        });
         return okResult(`Registered Observations (${items.length}):\n${lines.join("\n")}`, { observations: items });
       },
     });
@@ -766,7 +768,7 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       name: "pcagent_validate_observation",
       label: "Validate Observation Contract",
       description:
-        "Validate a registered Observation against physical/geometric requirements for cloth|elastic|fluid|plastic, surfacing all hard_gap and prior_eligible missing items with physical risks. Optionally records explicit user confirmations ONLY AFTER the user has confirmed prior assumptions or provided measured values.",
+        "Validate a registered Observation against physical/geometric requirements for cloth|elastic|fluid|plastic. Returns a complete self-contained text report covering detected modalities, zero-Python .npz/rest_mesh array shapes, all unconfirmed hard_gap/prior_eligible missing items with physical risks, AND all previously confirmed gaps with their original physical risks. Never grep repo source code or invoke local `python` to inspect observations—rely on this tool and `nedo_inspect_asset`. Optionally records explicit user confirmations ONLY AFTER the user has confirmed prior assumptions or provided measured values.",
       parameters: {
         type: "object",
         required: ["observation_id"],
@@ -821,16 +823,8 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
 
           const taskType = (typeof params.task_type === "string" ? params.task_type : obs.taskHint ?? "cloth") as PhysicalTaskType;
           const report = validateObservation(obs, taskType);
-          const lines = [
-            report.summary,
-            ...report.missingItems.map(
-              (g) =>
-                `- [${g.severity}] (${g.id} / ${g.field}) ${g.title} | 风险: ${g.physicalRisk} | 建议: ${g.suggestedResolution}${
-                  g.suggestedPrior ? ` [先验参考: ${g.suggestedPrior.value}${g.suggestedPrior.unit ? ` ${g.suggestedPrior.unit}` : ""}]` : ""
-                }`,
-            ),
-          ];
-          return okResult(lines.join("\n"), { observation: obs, validation: report });
+          const text = formatObservationValidationText(obs, report);
+          return okResult(text, { observation: obs, validation: report });
         } catch (err) {
           return errResult(`pcagent_validate_observation failed: ${err instanceof Error ? err.message : String(err)}`);
         }

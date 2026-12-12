@@ -62,6 +62,24 @@ scene:
 
     const corrupt = inspectAsset("broken.npz", Buffer.from("not-a-zip"));
     assert.equal(corrupt.valid, false);
+
+    const obsTracksNpz = buildZipBuffer({
+      "timestamps.npy": encodeNpyBuffer(new Float32Array(12), [12]),
+      "cloth_points.npy": encodeNpyBuffer(new Float32Array(12 * 10 * 3), [12, 10, 3]),
+      "pin_positions.npy": encodeNpyBuffer(new Float32Array(12 * 2 * 3), [12, 2, 3]),
+    });
+    const obsTracksSummary = inspectAsset("obs_tracks.npz", obsTracksNpz);
+    assert.equal(obsTracksSummary.kind, "obs_tracks_npz");
+    assert.equal(obsTracksSummary.valid, true);
+    assert.equal(obsTracksSummary.warnings.length, 0);
+    assert.match(obsTracksSummary.summaryText, /12 帧/);
+    assert.match(obsTracksSummary.summaryText, /pin_positions=\[12×2×3\] float32/);
+
+    const depthNpy = encodeNpyBuffer(new Float32Array(480 * 848), [480, 848]);
+    const npySummary = inspectAsset("0.npy", depthNpy);
+    assert.equal(npySummary.kind, "npy_array");
+    assert.equal(npySummary.valid, true);
+    assert.match(npySummary.summaryText, /480, 848/);
   });
 
   it("loads rollout.npz for Three.js playback and auto-downsamples over frame limit", () => {

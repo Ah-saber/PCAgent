@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { basename, extname } from "node:path";
 import type { AssetSummary } from "../types.ts";
-import { inspectNpzBuffer, listZipEntries } from "./npz-reader.ts";
+import { inspectNpzBuffer, listZipEntries, parseNpyHeader } from "./npz-reader.ts";
 import { parseSimpleYaml, validateNedoYaml } from "./yaml-validator.ts";
 
 /**
@@ -17,6 +17,9 @@ export function inspectAsset(localPath: string, bufferOverride?: Buffer): AssetS
   if (ext === ".npz") {
     return inspectNpzAsset(localPath, fileName, sizeBytes, buf);
   }
+  if (ext === ".npy") {
+    return inspectNpyAsset(localPath, fileName, sizeBytes, buf);
+  }
   if (ext === ".yaml" || ext === ".yml") {
     return inspectYamlAsset(localPath, fileName, sizeBytes, buf.toString("utf8"));
   }
@@ -30,10 +33,55 @@ export function inspectAsset(localPath: string, bufferOverride?: Buffer): AssetS
     sizeBytes,
     kind: "unknown",
     valid: false,
-    summaryText: `不支持的 NeDO 资产格式 (${ext || "无后缀"})，支持 .npz / .yaml / .pt`,
+    summaryText: `不支持的资产格式 (${ext || "无后缀"})，支持 .npz / .npy / .yaml / .pt`,
     metadata: { ext },
-    warnings: ["Unsupported extension for NeDO asset inspection"],
+    warnings: ["Unsupported extension for asset inspection"],
   };
+}
+
+function formatDtype(descr: string): string {
+  const map: Record<string, string> = {
+    "<f4": "float32",
+    "|f4": "float32",
+    "<f8": "float64",
+    "|f8": "float64",
+    "<i4": "int32",
+    "|i4": "int32",
+    "<i8": "int64",
+    "|i8": "int64",
+    "<u2": "uint16",
+    "|u1": "uint8",
+    "|b1": "bool",
+  };
+  return map[descr] ?? descr;
+}
+
+function inspectNpyAsset(localPath: string, fileName: string, sizeBytes: number, buf: Buffer): AssetSummary {
+  try {
+    const header = parseNpyHeader(buf);
+    const dtype = formatDtype(header.descr);
+    return {
+      fileName,
+      localPath,
+      sizeBytes,
+      kind: "npy_array",
+      valid: true,
+      summaryText: `NumPy 数组 (${fileName})：shape=[${header.shape.join(", ")}]，dtype=${dtype}`,
+      metadata: { shape: header.shape, dtype, descr: header.descr, fortranOrder: header.fortranOrder },
+      warnings: [],
+    };
+  } catch (err) {
+    return {
+      fileName,
+      localPath,
+      sizeBytes,
+      kind: "npy_array",
+      valid: false,
+      summaryText: `损坏或非法的 NPY 文件：${err instanceof Error ? err.message : String(err)}`,
+      metadata: {},
+      warnings: [err instanceof Error ? err.message : String(err)],
+    };
+  }
 }
 
 function inspectNpzAsset(localPath: string, fileName: string, sizeBytes: number, buf: Buffer): AssetSummary {
@@ -41,7 +89,12 @@ function inspectNpzAsset(localPath: string, fileName: string, sizeBytes: number,
     const headers = inspectNpzBuffer(buf);
     const keys = [...headers.keys()];
     const shapes: Record<string, number[]> = {};
-    for (const [k, h] of headers) shapes[k] = h.shape;
+    const dtypes: Record<string, string> = {};
+    for (const [k, h] of headers) {
+      shapes[k] = h.shape;
+      dtypes[k] = formatDtype(h.descr);
+    }
+    const arraySpecs = keys.map((k) => `${k}=[${shapes[k].join("×")}] ${dtypes[k]}`);
     const warnings: string[] = [];
 
     if (headers.has("positions") && headers.has("faces") && headers.get("positions")!.shape.length === 3) {
@@ -111,6 +164,23 @@ function inspectNpzAsset(localPath: string, fileName: string, sizeBytes: number,
       };
     }
 
+    if (headers.has("timestamps") && (headers.has("cloth_points") || headers.has("tracked_points"))) {
+      const frames = headers.get("timestamps")!.shape[0] ?? 0;
+      const cloudPts = headers.get("cloth_points")?.shape[1] ?? 0;
+      const trackedPts = headers.get("tracked_points")?.shape[1] ?? 0;
+      const pins = headers.get("pin_positions")?.shape[1] ?? headers.get("pin_vertex_ids")?.shape[0] ?? 0;
+      return {
+        fileName,
+        localPath,
+        sizeBytes,
+        kind: "obs_tracks_npz",
+        valid: true,
+        summaryText: `三维观测轨迹 (${fileName})：${frames} 帧${cloudPts ? `，每帧 ${cloudPts} 点云` : ""}${trackedPts ? `，${trackedPts} 跟踪点` : ""}${pins ? `，${pins} 抓手/固定点轨迹` : ""}；数组明细: ${arraySpecs.join(", ")}`,
+        metadata: { frames, cloudPoints: cloudPts, trackedPoints: trackedPts, pins, keys, shapes, dtypes },
+        warnings,
+      };
+    }
+
     warnings.push("未能识别为标准 NeDO garment/body/tet/rollout 布局，请核对数组键名");
     return {
       fileName,
@@ -118,8 +188,8 @@ function inspectNpzAsset(localPath: string, fileName: string, sizeBytes: number,
       sizeBytes,
       kind: "generic_npz",
       valid: keys.length > 0,
-      summaryText: `通用 NPZ 文件：包含 ${keys.length} 个数组 (${keys.slice(0, 6).join(", ")})`,
-      metadata: { keys, shapes },
+      summaryText: `通用 NPZ 文件 (${fileName})：包含 ${keys.length} 个数组 (${arraySpecs.slice(0, 8).join(", ")})`,
+      metadata: { keys, shapes, dtypes },
       warnings,
     };
   } catch (err) {

@@ -18,6 +18,8 @@ import type {
   WorkspaceSpec,
 } from "../types.ts";
 import { ensureWorkspaceLayout } from "../workspace/workspace-store.ts";
+import { inspectAsset } from "../nedo/asset-inspector.ts";
+import { inspectNpzBuffer } from "../nedo/npz-reader.ts";
 
 export interface IngestObservationInput {
   /** Existing local directory or file containing the raw observation bundle. Never modified in place. */
@@ -104,6 +106,143 @@ function extractNumericMeta(meta: Record<string, unknown>, keys: string[]): numb
     if (val !== undefined) return val;
   }
   return undefined;
+}
+
+function extractResolution(meta: Record<string, unknown>): [number, number] | undefined {
+  for (const key of ["resolution", "WH", "wh"]) {
+    const candidate = meta[key];
+    if (
+      Array.isArray(candidate) &&
+      candidate.length === 2 &&
+      typeof candidate[0] === "number" &&
+      typeof candidate[1] === "number" &&
+      candidate[0] > 0 &&
+      candidate[1] > 0
+    ) {
+      return [candidate[0], candidate[1]];
+    }
+  }
+  if (typeof meta.width === "number" && typeof meta.height === "number" && meta.width > 0 && meta.height > 0) {
+    return [meta.width, meta.height];
+  }
+  return undefined;
+}
+
+const NPZ_ACTION_KEYS = ["pin_positions", "pin_vertex_ids", "controller_points", "gripper_positions", "action", "actions"];
+const MAX_INSPECT_NPZ_BYTES = 64 * 1024 * 1024;
+const MAX_INSPECT_MESH_JSON_BYTES = 10 * 1024 * 1024;
+
+function inspectEmbeddedTrackEvidence(
+  files: ObservationFileEntry[],
+  rawRoot: string,
+  meta: Record<string, unknown>,
+): { embeddedActionFiles: string[]; trackFrameCount?: number; inspectedTracks: string[] } {
+  const embeddedActionFiles: string[] = [];
+  const inspectedTracks: string[] = [];
+  let trackFrameCount = extractNumericMeta(meta, ["trackFrameCount", "frame_num", "frame_len", "frameCount", "frames"]);
+
+  if (!rawRoot || !existsSync(rawRoot)) {
+    return { embeddedActionFiles, trackFrameCount, inspectedTracks };
+  }
+
+  let inspectedNpzCount = 0;
+  for (const entry of files) {
+    const rel = entry.relativePath;
+    const lower = rel.toLowerCase();
+    const base = basename(lower);
+    const ext = extname(lower);
+    const absPath = join(rawRoot, ...rel.split("/"));
+    if (!existsSync(absPath)) continue;
+
+    if (ext === ".npz" && entry.sizeBytes <= MAX_INSPECT_NPZ_BYTES && inspectedNpzCount < 4) {
+      inspectedNpzCount += 1;
+      try {
+        const buf = readFileSync(absPath);
+        const headers = inspectNpzBuffer(buf);
+        const hasEmbeddedAction = NPZ_ACTION_KEYS.some((k) => headers.has(k));
+        if (hasEmbeddedAction) {
+          embeddedActionFiles.push(rel);
+        }
+        const framesFromNpz =
+          headers.get("timestamps")?.shape[0] ??
+          headers.get("cloth_points")?.shape[0] ??
+          headers.get("tracked_points")?.shape[0] ??
+          headers.get("pin_positions")?.shape[0];
+        if (typeof framesFromNpz === "number" && framesFromNpz > 0) {
+          trackFrameCount = Math.max(trackFrameCount ?? 0, framesFromNpz);
+        }
+        const summary = inspectAsset(absPath, buf);
+        if (summary.valid) {
+          inspectedTracks.push(`${rel}: ${summary.summaryText}`);
+        }
+      } catch {
+        // Non-fatal: corrupted or non-standard .npz
+      }
+      continue;
+    }
+
+    if (ext === ".json" && (base === "rest_mesh.json" || base.includes("mesh")) && entry.sizeBytes <= MAX_INSPECT_MESH_JSON_BYTES) {
+      try {
+        const parsed = JSON.parse(readFileSync(absPath, "utf8")) as Record<string, unknown>;
+        const meshObj =
+          parsed.mesh && typeof parsed.mesh === "object" ? (parsed.mesh as Record<string, unknown>) : parsed;
+        const boundaryObj =
+          parsed.boundary && typeof parsed.boundary === "object"
+            ? (parsed.boundary as Record<string, unknown>)
+            : parsed;
+        const verts = Array.isArray(meshObj.restVertices) ? meshObj.restVertices.length : 0;
+        const tris = Array.isArray(meshObj.triangles) ? meshObj.triangles.length : 0;
+        const graspTracks = Array.isArray(boundaryObj.graspTracks) ? boundaryObj.graspTracks : [];
+        const timestamps = Array.isArray(boundaryObj.timestamps) ? boundaryObj.timestamps : [];
+        if (graspTracks.length > 0) {
+          embeddedActionFiles.push(rel);
+        }
+        const firstTrack = graspTracks[0] as Record<string, unknown> | undefined;
+        const trackLen =
+          (Array.isArray(firstTrack?.positions) ? firstTrack.positions.length : 0) ||
+          timestamps.length ||
+          (typeof parsed.numFrames === "number" ? parsed.numFrames : 0);
+        if (trackLen > 0) {
+          trackFrameCount = Math.max(trackFrameCount ?? 0, trackLen);
+        }
+        if (verts > 0 || graspTracks.length > 0) {
+          inspectedTracks.push(
+            `${rel}: 初始网格 ${verts} 顶点, ${tris} 三角面片${graspTracks.length > 0 ? `, 含 ${graspTracks.length} 条抓手/固定点轨迹 (${trackLen || "?"} 帧)` : ""}`,
+          );
+        }
+      } catch {
+        // Non-fatal: ignore non-mesh JSON
+      }
+    }
+  }
+
+  return { embeddedActionFiles, trackFrameCount, inspectedTracks };
+}
+
+/**
+ * Non-destructively enriches an already-archived ObservationRecord's modality view by inspecting
+ * its read-only raw `.npz` tracks, `rest_mesh.json`, and `metadata` without mutating any files on disk.
+ */
+export function inspectObservationRuntimeModalities(obs: ObservationRecord): {
+  modalities: ObservationModalitySummary;
+  inspectedTracks: string[];
+} {
+  const { embeddedActionFiles, trackFrameCount, inspectedTracks } = inspectEmbeddedTrackEvidence(
+    obs.files ?? [],
+    obs.rawDir,
+    obs.metadata ?? {},
+  );
+  const mergedActionFiles = Array.from(new Set([...(obs.modalities.actionFiles ?? []), ...embeddedActionFiles]));
+  const resolution = obs.modalities.resolution ?? extractResolution(obs.metadata ?? {});
+  const mergedTrackFrames = obs.modalities.trackFrameCount ?? trackFrameCount;
+  const modalities: ObservationModalitySummary = {
+    ...obs.modalities,
+    hasActionTrajectory: obs.modalities.hasActionTrajectory || mergedActionFiles.length > 0,
+    actionFiles: mergedActionFiles,
+    ...(mergedTrackFrames !== undefined ? { trackFrameCount: mergedTrackFrames } : {}),
+    ...(resolution ? { resolution } : {}),
+  };
+  return { modalities, inspectedTracks };
 }
 
 function detectModalities(
@@ -235,18 +374,9 @@ function detectModalities(
   ]);
   const measuredThicknessM = extractNumericMeta(mergedMetadata, ["measuredThicknessM", "thickness_m", "thickness"]);
   const fps = extractNumericMeta(mergedMetadata, ["fps", "frame_rate", "frameRate"]);
-
-  let resolution: [number, number] | undefined;
-  if (
-    Array.isArray(mergedMetadata.resolution) &&
-    mergedMetadata.resolution.length === 2 &&
-    typeof mergedMetadata.resolution[0] === "number" &&
-    typeof mergedMetadata.resolution[1] === "number"
-  ) {
-    resolution = [mergedMetadata.resolution[0], mergedMetadata.resolution[1]];
-  } else if (typeof mergedMetadata.width === "number" && typeof mergedMetadata.height === "number") {
-    resolution = [mergedMetadata.width, mergedMetadata.height];
-  }
+  const resolution = extractResolution(mergedMetadata);
+  const { embeddedActionFiles, trackFrameCount } = inspectEmbeddedTrackEvidence(files, rawRoot, mergedMetadata);
+  const allActionFiles = Array.from(new Set([...actionFiles, ...embeddedActionFiles]));
 
   const modalities: ObservationModalitySummary = {
     rgbCameras: rgbCameraDirs.size,
@@ -260,13 +390,14 @@ function detectModalities(
     trackFiles,
     hasProcessedPcd: processedPcdFiles.length > 0 || Boolean(mergedMetadata.hasProcessedPcd),
     processedPcdFiles,
-    hasActionTrajectory: actionFiles.length > 0 || Boolean(mergedMetadata.hasActionTrajectory),
-    actionFiles,
+    hasActionTrajectory: allActionFiles.length > 0 || Boolean(mergedMetadata.hasActionTrajectory),
+    actionFiles: allActionFiles,
     hasMetadata: hasMetadataFile || Object.keys(extraMeta).length > 0,
     ...(measuredMassKg !== undefined ? { measuredMassKg } : {}),
     ...(measuredDensity !== undefined ? { measuredDensity } : {}),
     ...(measuredThicknessM !== undefined ? { measuredThicknessM } : {}),
     ...(fps !== undefined ? { fps } : {}),
+    ...(trackFrameCount !== undefined ? { trackFrameCount } : {}),
     ...(resolution ? { resolution } : {}),
     totalFiles: files.length,
     totalBytes,

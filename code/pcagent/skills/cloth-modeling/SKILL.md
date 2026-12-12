@@ -25,6 +25,11 @@ Use this Skill to guide PCAgent Harness workflows for the **Cloth** vertical sli
    - If either check fails, the run is marked `failed_validation`, diagnostic artifacts are preserved, and no `optimized` model version is promoted.
 5. **Dual-Environment Host Isolation (`ADR-0004`)**:
    - Always inspect GPU availability and environment readiness with `gpu_preflight(target_id, gpu_id, env_key="nedo")` and `gpu_preflight(target_id, gpu_id, env_key="pcagent-inv")` before launching remote jobs. Pick an idle GPU explicitly and never interfere with other users' GPU processes.
+6. **Zero Local Python & No Repo-Wide Source Grepping (Windows Harness Rule)**:
+   - The local Windows host does **NOT** provide Python (`python` fails with exit code 49), and PCAgent Core is written in TypeScript under `code/pcagent/core/`.
+   - **NEVER** run local `python` or repo-wide `grep` (especially without excluding `node_modules`/`refs/`) to inspect observations, `.npz`/`.npy` shapes, or validation rules.
+   - Use `pcagent_validate_observation` directly — it returns detected modalities, zero-Python `.npz`/`rest_mesh.json` array shapes, all unconfirmed gaps + physical risks, AND all previously confirmed gaps with their original physical risks.
+   - Use `nedo_inspect_asset(local_path)` directly for any `.npz`, `.npy`, `.yaml`, or `.pt` file inspection.
 
 ## 2. Standard 6-Stage Cloth Workflow
 

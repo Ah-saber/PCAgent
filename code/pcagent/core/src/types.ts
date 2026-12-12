@@ -98,7 +98,17 @@ export interface AssetSummary {
   fileName: string;
   localPath: string;
   sizeBytes: number;
-  kind: "nedo_garment_npz" | "nedo_body_npz" | "nedo_tet_npz" | "nedo_rollout_npz" | "generic_npz" | "nedo_yaml" | "torch_checkpoint" | "unknown";
+  kind:
+    | "nedo_garment_npz"
+    | "nedo_body_npz"
+    | "nedo_tet_npz"
+    | "nedo_rollout_npz"
+    | "obs_tracks_npz"
+    | "generic_npz"
+    | "npy_array"
+    | "nedo_yaml"
+    | "torch_checkpoint"
+    | "unknown";
   valid: boolean;
   summaryText: string;
   metadata: Record<string, unknown>;
@@ -391,6 +401,7 @@ export interface ObservationModalitySummary {
   measuredDensity?: number;
   measuredThicknessM?: number;
   fps?: number;
+  trackFrameCount?: number;
   resolution?: [number, number];
   totalFiles: number;
   totalBytes: number;
@@ -422,6 +433,19 @@ export interface ObservationConfirmationRecord {
   note?: string;
 }
 
+export interface ObservationConfirmedItem {
+  gapId: string;
+  field: string;
+  title: string;
+  physicalRisk: string;
+  decision: "accept_prior" | "provide_measured" | "acknowledge_gap";
+  value?: number | string;
+  unit?: string;
+  confirmedAt: string;
+  confirmedBy: string;
+  note?: string;
+}
+
 export interface ObservationValidationReport {
   observationId: string;
   taskType: PhysicalTaskType;
@@ -431,6 +455,9 @@ export interface ObservationValidationReport {
   priorEligibleGaps: ObservationGapItem[];
   missingItems: ObservationGapItem[];
   confirmedGapIds: string[];
+  confirmedItems: ObservationConfirmedItem[];
+  effectiveModalities?: ObservationModalitySummary;
+  inspectedTracks?: string[];
   summary: string;
 }
 

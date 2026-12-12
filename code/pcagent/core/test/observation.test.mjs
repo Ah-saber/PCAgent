@@ -11,7 +11,10 @@ import {
   ObservationStore,
   WorkbenchEventBus,
   WorkspaceAssetStore,
+  buildZipBuffer,
+  encodeNpyBuffer,
   ensureWorkspaceLayout,
+  formatObservationValidationText,
   validateObservation,
 } from "../src/index.ts";
 import { createPcagentExtension } from "../../extension/index.ts";
@@ -227,9 +230,78 @@ describe("Issue 002 — 4-partition workspace, read-only ObservationStore, missi
       });
       assert.ok(!valRes2.isError);
       assert.equal(valRes2.details.validation.readyForModeling, true);
+      assert.equal(valRes2.details.validation.confirmedItems.length, 2);
+      // Even after confirmation, tool text MUST still surface confirmed items and their original physical risks
+      assert.match(valRes2.content[0].text, /missing_density/);
+      assert.match(valRes2.content[0].text, /尺度简并/);
+      assert.match(valRes2.content[0].text, /missing_thickness/);
       // Persisted on disk in observation.json
       const saved = JSON.parse(readFileSync(join(ws, "observations", "obs_ext_1", "observation.json"), "utf8"));
       assert.equal(saved.confirmations.length, 2);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("detects embedded pin trajectories and frame counts from obs_tracks.npz and rest_mesh.json without Python", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "pcagent-obs-tracks-"));
+    try {
+      const src = join(tmp, "phystwin_tracks_obs");
+      mkdirSync(src, { recursive: true });
+      const frames = 24;
+      const obsTracksBuf = buildZipBuffer({
+        "timestamps.npy": encodeNpyBuffer(new Float32Array(frames), [frames]),
+        "cloth_points.npy": encodeNpyBuffer(new Float32Array(frames * 16 * 3), [frames, 16, 3]),
+        "tracked_points.npy": encodeNpyBuffer(new Float32Array(frames * 8 * 3), [frames, 8, 3]),
+        "pin_vertex_ids.npy": encodeNpyBuffer(new Int32Array([0, 3]), [2]),
+        "pin_positions.npy": encodeNpyBuffer(new Float32Array(frames * 2 * 3), [frames, 2, 3]),
+      });
+      writeFileSync(join(src, "obs_tracks.npz"), obsTracksBuf);
+      writeFileSync(
+        join(src, "rest_mesh.json"),
+        JSON.stringify({
+          restVertices: [
+            [0, 0, 0],
+            [1, 0, 0],
+            [0, 1, 0],
+            [1, 1, 0],
+          ],
+          triangles: [
+            [0, 1, 2],
+            [1, 3, 2],
+          ],
+          graspTracks: [{ clothVertexId: 0, positions: Array.from({ length: frames }, () => [0, 0, 0]) }],
+        }),
+        "utf8",
+      );
+      writeFileSync(join(src, "metadata.json"), JSON.stringify({ fps: 30, WH: [848, 480], frame_num: frames }), "utf8");
+
+      const ws = join(tmp, "ws");
+      const store = new ObservationStore(ws);
+      const obs = store.ingest({
+        sourcePath: src,
+        observationId: "obs_tracks_rich",
+        taskHint: "cloth",
+      });
+
+      assert.equal(obs.modalities.hasTracks, true);
+      assert.equal(obs.modalities.hasActionTrajectory, true);
+      assert.ok(obs.modalities.actionFiles.includes("obs_tracks.npz"));
+      assert.ok(obs.modalities.actionFiles.includes("rest_mesh.json"));
+      assert.equal(obs.modalities.trackFrameCount, frames);
+      assert.deepEqual(obs.modalities.resolution, [848, 480]);
+
+      const report = validateObservation(obs, "cloth");
+      assert.equal(report.blockingGaps.length, 0);
+      assert.ok(report.inspectedTracks && report.inspectedTracks.some((s) => s.includes("obs_tracks.npz") && s.includes("24 帧")));
+      assert.ok(report.inspectedTracks && report.inspectedTracks.some((s) => s.includes("rest_mesh.json") && s.includes("4 顶点")));
+
+      const text = formatObservationValidationText(obs, report);
+      assert.match(text, /actionTrajectory=obs_tracks\.npz,rest_mesh\.json/);
+      assert.match(text, /trackFrames=24/);
+      assert.match(text, /cloth_points=\[24×16×3\] float32/);
+      assert.match(text, /pin_positions=\[24×2×3\] float32/);
+      assert.match(text, /missing_density/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
