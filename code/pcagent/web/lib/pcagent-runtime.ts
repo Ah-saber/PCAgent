@@ -139,19 +139,25 @@ export function getPcagentRuntime(): PcagentRuntime {
   });
   const calibrationRunner = new CalibrationRunner(transport, targetStore, modelStore, stateDir, {
     onRunChanged(run, event) {
-      if (event === "completed") {
+      if (event === "submitted") {
+        workbenchBus.emit({
+          action: "show_calibration",
+          tab: "calibrate",
+          runId: run.runId,
+          message: `已启动参数估计：${run.caseName}（GPU ${run.gpuId}）`,
+        });
+      } else if (event === "completed") {
         workbenchBus.emit({ action: "models_updated" });
         workbenchBus.emit({
-          action: "show_viewer",
-          tab: "viewer",
+          action: "show_calibration",
+          tab: "calibrate",
           runId: run.runId,
-          showVideo: run.artifacts.some((a) => a.kind === "rollout_mp4" && a.cached),
-          message: `校准验收通过：${run.caseName}${run.calibration?.promotedModelId ? ` -> ${run.calibration.promotedModelId}` : ""}`,
+          message: `校准验收通过：${run.caseName}${run.calibration?.promotedModelId ? ` → ${run.calibration.promotedModelId}` : ""}`,
         });
       } else if (event === "failed_validation") {
         workbenchBus.emit({
-          action: "show_run",
-          tab: "runs",
+          action: "show_calibration",
+          tab: "calibrate",
           runId: run.runId,
           message: `校准未通过验收 (failed_validation)：${run.caseName}`,
         });

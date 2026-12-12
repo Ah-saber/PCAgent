@@ -1467,6 +1467,7 @@ export function AppShell() {
 
           if (
             ev.action === "open_workbench" ||
+            ev.action === "show_calibration" ||
             ev.action === "show_run" ||
             ev.action === "show_viewer" ||
             ev.action === "show_video" ||

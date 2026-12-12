@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { PcagentCalibrationPanel } from "./PcagentCalibrationPanel";
 import { PcagentRolloutViewer } from "./PcagentRolloutViewer";
 import type {
   ApprovalRequest,
@@ -438,6 +439,18 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
       return;
     }
 
+    if (command.action === "show_calibration") {
+      setTab("calibrate");
+      void loadRuns();
+      void loadModels();
+      void loadObservations();
+      if (command.runId) {
+        setSelectedRunId(command.runId);
+        void refreshRunDetail(command.runId, false);
+      }
+      return;
+    }
+
     if (command.action === "show_run") {
       setTab("runs");
       void loadRuns();
@@ -580,11 +593,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
     }
   };
 
-  const handleIngestObservation = async () => {
-    if (!obsSourcePath.trim()) {
-      setObsActionMsg("请输入本地观测目录或文件路径");
-      return;
-    }
+  const handleIngestObservationWithArgs = async (sourcePath: string, name: string, taskHint: PhysicalTaskType) => {
     setObsActionMsg("正在归档只读观测包...");
     try {
       const res = await fetch("/api/pcagent/observations", {
@@ -592,20 +601,28 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "ingest",
-          sourcePath: obsSourcePath.trim(),
-          name: obsName.trim() || undefined,
-          taskHint: obsTaskHint,
+          sourcePath,
+          name: name || undefined,
+          taskHint,
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
       setObsActionMsg(`已登记只读观测包：${json.observation.observationId}`);
-      setObsSourcePath("");
-      setObsName("");
       await loadObservations();
     } catch (err) {
       setObsActionMsg(`导入失败: ${err instanceof Error ? err.message : String(err)}`);
     }
+  };
+
+  const handleIngestObservation = async () => {
+    if (!obsSourcePath.trim()) {
+      setObsActionMsg("请输入本地观测目录或文件路径");
+      return;
+    }
+    await handleIngestObservationWithArgs(obsSourcePath.trim(), obsName.trim(), obsTaskHint);
+    setObsSourcePath("");
+    setObsName("");
   };
 
   const handleConfirmObsGap = async (
@@ -792,6 +809,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
   };
 
   const selectedRun = runs.find((r) => r.runId === selectedRunId) ?? null;
+  const calibrationRuns = runs.filter((r) => r.kind === "calibrate");
   const inferRuns = runs.filter((r) => r.kind === "infer" || r.kind === "calibrate");
   const filteredAssets =
     assetCategory === "all" ? assets : assets.filter((a) => a.category === assetCategory);
@@ -827,6 +845,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
           {(
             [
               ["compute", "算力 & 仿真"],
+              ["calibrate", `参数估计 (${calibrationRuns.length})`],
               ["assets", `资产 (${assets.length})`],
               ["runs", `Runs (${runs.length})`],
               ["viewer", "3D & 视频"],
@@ -1325,6 +1344,47 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
               {runActionMsg && <p className="text-[11px] text-sky-500">{runActionMsg}</p>}
             </div>
           </div>
+        )}
+
+        {tab === "calibrate" && (
+          <PcagentCalibrationPanel
+            targets={targets}
+            selectedTargetId={selectedTargetId}
+            selectedGpuId={selectedGpuId}
+            onSelectTarget={(id) => {
+              setSelectedTargetId(id);
+              const found = targets.find((t) => t.id === id);
+              if (found) setSelectedGpuId(found.defaultGpuId);
+            }}
+            onSelectGpu={setSelectedGpuId}
+            observations={observations}
+            obsValidations={obsValidations}
+            models={models}
+            calibrationRuns={calibrationRuns}
+            selectedCalibRunId={selectedRun?.kind === "calibrate" ? selectedRun.runId : null}
+            onSelectCalibRun={(id) => {
+              setSelectedRunId(id);
+              void refreshRunDetail(id, false);
+            }}
+            calibrationSeries={calibrationSeries}
+            onRefresh={async (runId, pollRemote) => {
+              await Promise.all([loadRuns(), loadModels(), loadObservations()]);
+              if (runId) await refreshRunDetail(runId, Boolean(pollRemote));
+            }}
+            onIngestObservation={handleIngestObservationWithArgs}
+            onConfirmObsGap={handleConfirmObsGap}
+            onOverrideMeasured={handleOverrideMeasured}
+            onCompileModel={handleCompileModel}
+            onRunAction={handleRunAction}
+            onOpenViewer={(runId, wantVideo) => {
+              setSelectedRunId(runId);
+              setShowVideo(wantVideo);
+              if (wantVideo) setVideoBust((v) => v + 1);
+              setTab("viewer");
+            }}
+            onOpenFile={onOpenFile}
+            onSendToModel={onSendToModel}
+          />
         )}
 
         {tab === "assets" && (

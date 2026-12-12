@@ -59,10 +59,10 @@ Use this Skill to guide PCAgent Harness workflows for the **Cloth** vertical sli
   - `tri_ke`: `[1.0, 200.0]` N/m (in-plane stretch stiffness)
   - Optional 3rd parameter `friction`: `[0.1, 1.5]` (include only when noticeable tabletop/ground sliding occurs)
 - Default evaluation protocol: `validation_mode="full_sequence"` (`max_evals=16..32`). Use `validation_mode="holdout"` (`holdout_ratio=0.2`) or `"cross_trajectory"` when the user explicitly requests holdout generalization testing.
-- Submit via `pcagent_submit_calibration(...)`, then monitor via `pcagent_calibration_status(run_id, wait_seconds=60)` (no shell `sleep`!).
+- Submit via `pcagent_submit_calibration(...)`, immediately call `pcagent_workbench_control(action="show_calibration", run_id=...)` so the user can watch live convergence in the Workbench's **参数估计** cockpit, then monitor via `pcagent_calibration_status(run_id, wait_seconds=60)` (no shell `sleep`!).
 - Inspect the result:
-  - If `status == "completed"`: note the newly promoted `optimized` `modelId`, baseline-vs-calibrated Chamfer/RMSE reduction, and open 3D playback via `pcagent_workbench_control(action="show_viewer", run_id=...)`.
-  - If `status == "failed_validation"`: report exact rejection reasons (unimproved error or critical NeDO diagnostics), inspect `metrics.jsonl` / `calibration.jsonl`, and propose widening bounds, reducing `physics.dt`, or verifying grasp-pin alignment before re-running.
+  - If `status == "completed"`: call `pcagent_workbench_control(action="show_calibration", run_id=..., message=...)` so the parameter diff table, error deltas, and acceptance gate appear automatically; report the newly promoted `optimized` `modelId` and baseline-vs-calibrated Chamfer/RMSE reduction, and offer 3D/MP4 playback or unseen-trajectory prediction.
+  - If `status == "failed_validation"`: call `pcagent_workbench_control(action="show_calibration", run_id=..., message=...)`, report exact rejection reasons (unimproved error or critical NeDO diagnostics), inspect `metrics.jsonl` / `calibration.jsonl`, and propose widening bounds, reducing `physics.dt`, or verifying grasp-pin alignment before re-running.
 
 ### Stage 6: Unseen-Trajectory Forward Prediction
 - Branch a new `PhysicalModelIR` (or compile the promoted `optimized` model) with a **new unseen grasp/manipulation trajectory** in `boundary.graspTracks` (or `free_drop` onto a new pose).

@@ -577,12 +577,12 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
         properties: {
           action: {
             type: "string",
-            enum: ["open_workbench", "show_run", "show_viewer", "show_video", "show_assets", "open_file"],
+            enum: ["open_workbench", "show_calibration", "show_run", "show_viewer", "show_video", "show_assets", "open_file"],
             description: "Target UI action to perform in the user's browser",
           },
           tab: {
             type: "string",
-            enum: ["compute", "assets", "runs", "viewer"],
+            enum: ["compute", "calibrate", "assets", "runs", "viewer"],
             description: "Optional sub-tab when action is open_workbench",
           },
           run_id: {
@@ -651,13 +651,15 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
         const tab: WorkbenchTabKey | undefined =
           typeof params.tab === "string"
             ? (params.tab as WorkbenchTabKey)
-            : action === "show_run"
-              ? "runs"
-              : action === "show_viewer" || action === "show_video"
-                ? "viewer"
-                : action === "show_assets"
-                  ? "assets"
-                  : undefined;
+            : action === "show_calibration"
+              ? "calibrate"
+              : action === "show_run"
+                ? "runs"
+                : action === "show_viewer" || action === "show_video"
+                  ? "viewer"
+                  : action === "show_assets"
+                    ? "assets"
+                    : undefined;
 
         const event = deps.workbenchBus.emit({
           action,

@@ -469,10 +469,11 @@ export interface WorkspaceSpec {
   };
 }
 
-export type WorkbenchTabKey = "compute" | "assets" | "runs" | "viewer";
+export type WorkbenchTabKey = "compute" | "calibrate" | "assets" | "runs" | "viewer";
 
 export type WorkbenchCommandAction =
   | "open_workbench"
+  | "show_calibration"
   | "show_run"
   | "show_viewer"
   | "show_video"
