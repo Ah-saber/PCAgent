@@ -1,0 +1,82 @@
+# Agent / tool directories
+**/.claude/
+**/.codex/
+**/.agents/
+**/.cursor/
+**/.vscode/
+**/.aider*
+**/.windsurf/
+**/.devcontainer/
+
+# Agent instruction files
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+AGENTS.override.md
+GEMINI.md
+
+# Project data (large / generated)
+/data/*
+!/data/.gitkeep
+/logs/
+
+# Working directories — keep structure, ignore contents
+results/*
+!results/.gitkeep
+weights/*
+!weights/.gitkeep
+
+# Reference repos — external code kept as plain files.
+# Strip each reference's .git before placing it here so syncing cannot trip over a nested repo.
+refs/*
+!refs/.gitkeep
+/code/pi/
+
+# Scratch / working files — keep shared plan PRDs + issues by adding
+# `!.scratch/<plan-name>/` exceptions below when a plan should be shared.
+.scratch/*
+
+# Local documentation — keep ADR, handoff, research; ignore agent configuration
+/docs/*
+!/docs/handoff/
+!/docs/adr/
+!/docs/research/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+venv/
+.venv/
+
+# Node / JS
+node_modules/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# ML / Research
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+wandb/
+outputs/
+runs/
+pcagent_workspace/
+/outdir/
+/checkpoints/
+
+# Environment
+.env
+
+# OS
+.DS_Store
+Thumbs.db
