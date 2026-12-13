@@ -236,7 +236,7 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       name: "nedo_inspect_asset",
       label: "Inspect Local Asset (Zero-Python)",
       description:
-        "Inspect a local .npz (obs_tracks/garment/body/tet/rollout), .npy, .yaml, or .pt file purely in Node.js without Python, returning exact array shapes/dtypes, vertex/face/tet/frame counts, config fields, or checkpoint metadata. ALWAYS use this instead of running local `python` on Windows.",
+        "Inspect a local .npz/.npy/.yaml/.pt file in pure Node.js (zero Python), returning exact array shapes/dtypes, counts, or YAML/checkpoint metadata.",
       parameters: {
         type: "object",
         required: ["local_path"],
@@ -259,7 +259,7 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       name: "nedo_submit_infer",
       label: "Submit NeDO Inference Run",
       description:
-        "Validate config, create a unique non-overwriting remote run directory, optionally upload local custom assets, and launch NeDO infer.py in the background on a specified GPU.",
+        "Validate config, upload optional local assets, and launch NeDO infer.py in the background on a specified GPU. See the `nedo` skill for SI parameter ranges and asset layouts.",
       parameters: {
         type: "object",
         required: ["target_id", "case_name"],
@@ -461,7 +461,8 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
     pi.registerTool({
       name: "nedo_diagnose",
       label: "Diagnose NeDO Run Metrics",
-      description: "Run local numerical health diagnostics on synced result.json, metrics.jsonl, or train.jsonl and return graded ok/warn/critical cards.",
+      description:
+        "Run local numerical health diagnostics on synced result.json, metrics.jsonl, or train.jsonl and return graded ok/warn/critical cards. See the `nedo` skill for tuning decisions.",
       parameters: {
         type: "object",
         required: ["run_id"],
@@ -771,7 +772,7 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       name: "pcagent_validate_observation",
       label: "Validate Observation Contract",
       description:
-        "Validate a registered Observation against physical/geometric requirements for cloth|elastic|fluid|plastic. Returns a complete self-contained text report covering detected modalities, zero-Python .npz/rest_mesh array shapes, all unconfirmed hard_gap/prior_eligible missing items with physical risks, AND all previously confirmed gaps with their original physical risks. Never grep repo source code or invoke local `python` to inspect observations—rely on this tool and `nedo_inspect_asset`. Optionally records explicit user confirmations ONLY AFTER the user has confirmed prior assumptions or provided measured values.",
+        "Validate a registered Observation and report detected modalities, zero-Python .npz/rest_mesh shapes, unconfirmed gaps with physical risks, and previously confirmed priors. Records confirmations only after explicit user confirmation. See the `cloth-modeling` skill for prior tables and workflow.",
       parameters: {
         type: "object",
         required: ["observation_id"],
@@ -839,7 +840,7 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       name: "pcagent_create_model",
       label: "Create Physical Model IR",
       description:
-        "Create a validated, immutable versioned Physical Model IR (`pm_<task>_<slug>_v<N>`) in `pcagent_workspace/models/` for cloth|elastic|fluid|plastic. Enforces physical bounds and the strict Provenance gate: any `prior` parameter MUST carry `userConfirmedAt` (or match an explicit confirmation on the linked observation).",
+        "Create an immutable versioned Physical Model IR (`pm_<task>_<slug>_v<N>`) with physical-bound and prior-confirmation checks. See the `cloth-modeling` skill for fabric prior tables and modeling steps.",
       parameters: {
         type: "object",
         required: ["slug", "task_type", "parameters"],
@@ -913,7 +914,7 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       name: "pcagent_list_models",
       label: "List Physical Model IRs",
       description:
-        "List immutable versioned Physical Model IRs stored in `pcagent_workspace/models/` with provenance tags and lineage. ALWAYS call this tool first to inspect existing models instead of running `bash ls`/`grep` across the workspace or `code/pcagent`.",
+        "List immutable versioned Physical Model IRs in `pcagent_workspace/models/` with provenance tags and lineage.",
       parameters: {
         type: "object",
         properties: {
@@ -1057,7 +1058,7 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       name: "pcagent_branch_trajectory",
       label: "Branch Cloth Model with Unseen Trajectory",
       description:
-        "Create a new immutable Cloth Physical Model version from an existing `parent_model_id` (inheriting its calibrated parameters and rest mesh) while replacing `boundary` with a physically safe procedural manipulation trajectory (`single_corner_lift`, `double_corner_pull`, `two_edge_lift`, or `free_drop`). Automatically enforces diagonal strain safety bounds and optionally compiles NeDO assets (`garment.npz`, `body.npz`, `plan.yaml`) in one step. ALWAYS use this tool instead of reading source code or writing custom `.scratch` scripts to construct unseen cloth trajectories.",
+        "Branch a new immutable Cloth Physical Model version from `parent_model_id` with a strain-bounded procedural trajectory (`single_corner_lift`, `double_corner_pull`, `two_edge_lift`, or `free_drop`) and optional NeDO compilation (`garment.npz`, `body.npz`, `plan.yaml`).",
       parameters: {
         type: "object",
         required: ["parent_model_id", "preset"],
@@ -1169,7 +1170,7 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       name: "pcagent_submit_calibration",
       label: "Submit NeDO-Shell CMA-ES Calibration",
       description:
-        "Submit a hot single-process bounded log10 CMA-ES cloth calibration run on a remote RTX 5090 `nedo` environment. Enforces the Provenance gate on the input Physical Model IR, creates a non-overwriting `calibrate_*` run, and evaluates full_sequence by default (optional holdout or cross_trajectory).",
+        "Submit a remote RTX 5090 NeDO-Shell CMA-ES cloth calibration run (`calibrate_*`) for a validated Physical Model IR. See the `cloth-modeling` skill for recommended search bounds, validation modes, and acceptance criteria.",
       parameters: {
         type: "object",
         required: ["target_id", "model_id", "obs_tracks_path"],
@@ -1240,7 +1241,7 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
       name: "pcagent_calibration_status",
       label: "Check Calibration Run Status",
       description:
-        "Poll a running or finished Cloth calibration run (optionally waiting up to `wait_seconds` server-side), sync live `calibration.jsonl` convergence rows, evaluate the dual acceptance gate (strict error improvement + no critical NeDO diagnostics), and auto-promote an immutable `optimized` Physical Model version when passed.",
+        "Poll a Cloth calibration run (optional server-side `wait_seconds`), sync `calibration.jsonl`, evaluate acceptance, and idempotently promote an `optimized` model version when passed.",
       parameters: {
         type: "object",
         required: ["run_id"],
