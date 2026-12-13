@@ -902,6 +902,8 @@ export async function startRpcSession(
               ),
               getPcagentRuntime().extensionFactory as never,
             ],
+            // Isolate PCAgent sessions from unrelated user-global ~/.agents/skills unless explicitly opted in.
+            ...(process.env.PCAGENT_INCLUDE_GLOBAL_SKILLS === "1" ? {} : { noSkills: true }),
             additionalSkillPaths: [getPcagentRuntime().skillsDir],
             extensionsOverride: (base) => preferUserPowerShellExtension(
               preferUserBashExtension(preferPiWebSubagentExtension(base)),
