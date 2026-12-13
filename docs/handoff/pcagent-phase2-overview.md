@@ -1,64 +1,58 @@
-# PCAgent Phase-2 实现说明（布料 Real2Sim 参数估计与多环境闭环）
+# PCAgent 当前实现说明（布料建模与参数估计）
 
-PCAgent 是一个面向物理建模、参数辨识与正向仿真的智能体工作空间。系统延续 Phase-1 的 **Pi 智能体底座 — 原生插件（Extension）— 工作台（Web GUI）— 技能（Skill）** 架构，在 Phase-2 完整打通了 **真实观测入库 → 缺失物理量风险门控 → 版本化物理模型 IR → 目标求解器在环（NeDO-Shell）CMA-ES 参数估计 → 未见轨迹正向预测与 3D/MP4 回放** 的全链路闭环。
+PCAgent 是一个面向物理建模、参数估计与正向仿真的智能体工作空间。系统以 **Pi** 为智能体底座，围绕 **插件（Extension）— 工作台（Web GUI）— 技能（Skill）** 三层扩展，完成从真实观测导入、缺失物理量确认、在环参数估计到新轨迹仿真与可视化的闭环（当前布料求解器为 NeDO）。
 
 ```mermaid
 flowchart LR
-  Pi["Pi 智能体底座\n会话编排与交互"] -- "按 Skill 规划并调用" --> Ext["PCAgent 插件\n24 个原生工具"]
-  Skills["领域技能层\nnedo · cloth-modeling\nSKILL.md"] -. 指导 .-> Pi
-  Ext <--> Core["Core 核心引擎 & 4 分区工作区\nobservations · models · assets · runs"]
-  WB["Web 工作台 (5 标签)\n算力 · 参数估计 · 资产 · Runs · 3D/MP4"] <-- "SSE 实时双向联动" --> Core
-  WB -- "实测覆盖 / 发给会话" --> Pi
-  Core <-- "SSH 直连多环境" --> Inv["RTX 5090: pcagent-inv\nPhysTwin RGB-D 轨迹提取"]
-  Core <-- "SSH 直连多环境" --> Nedo["RTX 5090: nedo\n单进程热 CMA-ES 校准 · 推理 · 渲染"]
+  Pi["Pi 智能体底座\n会话与任务编排"] -- "按 Skill 规划并调用" --> Ext["PCAgent 插件\n24 个原生工具"]
+  Skill["领域技能\nnedo · cloth-modeling"] -. 指导 .-> Pi
+  Ext <--> Core["Core 核心引擎 & 统一工作区\n观测 · 模型 · 资产 · 运行记录"]
+  WB["Web 工作台\n左对话 · 右面板 · 参数估计 · 3D/MP4"] <-- "SSE 实时控制" --> Core
+  WB -- "调整参数 / 发给模型" --> Pi
+  Core <-- "SSH 直连多环境" --> GPU["远程 Linux RTX 5090\n观测提取 · 参数估计 · 仿真渲染"]
 ```
 
 ## 1. Pi：智能体底座
 
-系统以开源 `@earendil-works/pi-coding-agent` 作为本地 Windows **Harness**，负责多轮会话、上下文与工具调度、技能加载和本地文件编排。所有重型三维重建、参数校准、物理推理与离屏渲染均通过 SSH 下发到远程 Linux RTX 5090 计算节点，本地保持零 Python 依赖。
+系统以开源的 `@earendil-works/pi-coding-agent` 作为本地 **Harness**，负责多轮对话、上下文与会话管理、工具调度和文件读写。它运行在本地 Windows 上，不承担重型物理计算，只负责理解用户意图并编排整个建模与仿真流程。
 
-## 2. 插件：PCAgent 原生 Extension（24 个工具）
+## 2. 插件：PCAgent 原生 Extension
 
-通过 Pi 原生扩展机制（`code/pcagent/extension/index.ts`，不额外引入 MCP），在 Phase-1 的 14 个工具基础上新增 10 个 Phase-2 核心工具，共 **24 个确定性工具**，按能力分为六类：
+通过 Pi 原生扩展机制（`code/pcagent/extension/index.ts`，不额外引入 MCP），我们将算力调度、观测检查、物理建模、参数估计与仿真封装成 **24 个确定性工具**注册给模型，分五类：
 
-- **算力与多环境（3 个）**：列出 GPU 目标与多环境配置（`pcagent_list_targets`）、一次扫描全卡显存并按环境键 `nedo` / `pcagent-inv` 做只读预检（`gpu_preflight`）、受安全闸门保护的远程执行（`ssh_exec`，高危命令强制人工审批）。
-- **只读观测与缺失项门控（3 个）**：只读归档多模态观测并计算 SHA-256 完整性（`pcagent_ingest_observation`）、列出观测包（`pcagent_list_observations`）、校验几何硬缺口 `hard_gap` 与物理先验缺口 `prior_eligible` 并零 Python 直读 `.npz`/`rest_mesh.json` 数组形状与历史已确认风险（`pcagent_validate_observation`）。
-- **不可变物理模型 IR 与编译（5 个）**：创建带 `Provenance` 门控的版本化 `PhysicalModelIR`（`pcagent_create_model`，未获用户显式确认的 `prior` 一律硬拦截）、列出版本谱系（`pcagent_list_models`）、记录先验确认或 `override_measured` 实测覆盖（`pcagent_confirm_prior`）、一键继承校准参数派生安全新轨迹并自动编译（`pcagent_branch_trajectory`，内置 `single_corner_lift` / `double_corner_pull` / `two_edge_lift` / `free_drop` 与 ≤12% 对角拉伸安全限幅）、确定性编译为 NeDO 资产包（`pcagent_compile_model`）。
-- **目标求解器在环参数估计（2 个）**：提交单进程热驻留 `NeDO-Shell` 有界 `log10` CMA-ES 校准（`pcagent_submit_calibration`，支持 `full_sequence` / `holdout` / `cross_trajectory`）、并发合并轮询与双门槛验收（`pcagent_calibration_status`，同时满足误差严格下降且 NeDO 数值体检零 `critical` 才幂等晋升 `optimized` 新版本）。
-- **正向仿真、训练、资产与体检（10 个）**：零 Python 资产解析 `.npz/.npy/.yaml/.pt`（`nedo_inspect_asset`）、统一资产管理（`pcagent_list_assets`、`pcagent_register_asset`）、提交推理/渲染/训练（`nedo_submit_infer`、`nedo_submit_render`、`nedo_submit_train`）、服务端有界轮询与文件同步（`nedo_job_status`、`nedo_sync_artifact`）、按精确 PID 取消（`nedo_cancel_job`）、数值稳定性体检（`nedo_diagnose`）。
-- **工作台实时联动（1 个）**：通过 SSE 指令实时切换右侧工作台视图或打开原文件（`pcagent_workbench_control`，支持 `show_calibration` / `show_viewer` / `show_video` / `show_run` / `show_assets` / `open_file`）。
+- **算力与环境**：列出 GPU 服务器、只读扫描全卡空闲显存与多环境就绪状态、受安全审批保护的远程命令执行。
+- **观测与物理模型**：只读导入原始观测数据、自动检查缺失物理量并向用户说明风险、按版本保存物理模型参数、支持用实测值覆盖先验，以及基于已有模型一键生成新拖拽轨迹并编译。
+- **参数估计**：调用目标求解器（NeDO）在环搜索布料拉伸与弯曲刚度，自动比对误差改善与数值稳定性，达标后自动保存为新版本模型。
+- **仿真、训练与诊断**：解析本地资产、管理资产库、提交推理/渲染/训练任务、轮询状态并同步文件、按精确进程号安全取消、执行数值稳定性检查。
+- **工作台控制**：实时打开或切换右侧工作台视图（参数估计、3D/视频回放、运行记录、资产或原文件）。
 
-## 3. 工作台：Web GUI 与一等“参数估计”面板
+## 3. 工作台：Web GUI 与双向联动
 
-前端基于 MIT 开源 `pi-web` 改造（`code/pcagent/web/`），左侧保留 Pi 对话与文件拖拽，右侧边栏原生嵌入 **PCAgent 工作台**，扩展为 **5 个同级标签页**：
+前端基于 MIT 开源的 `pi-web` 改造（`code/pcagent/web/`），左侧保留 Pi 对话与文件拖拽，右侧边栏原生嵌入 **PCAgent 工作台**，分 5 个标签页：
 
-- **算力 & 仿真**：一键扫描 3 台 RTX 5090 服务器全部 GPU 空闲状态，支持 `nedo` / `pcagent-inv` 分环境预检与零资产/自定义仿真。
-- **参数估计（Phase-2 新增一等主面板）**：集中展示只读观测包与缺失项提示、版本化 `PhysicalModelIR` 谱系、CMA-ES 迭代收敛曲线（Chamfer / Tracked RMSE / Objective）、先验 vs 校准参数对比表与双门槛验收状态；每行参数支持行内修改后一键登记为 **实测（`measured`）** 新版本，或点 **发给会话** 让模型按新参数继续校准/预测。
-- **资产**：统一拖拽导入、分类浏览、零 Python 预览并在右侧编辑器打开原文件。
-- **Runs**：历史运行列表、指标曲线、数值体检卡片与一键导出 ZIP。
-- **3D & 视频**：内置 Three.js 交互式 3D 回放与 `rollout.mp4` 播放器。
+- **算力 & 仿真**：一键扫描 3 台 RTX 5090 空闲卡与环境状态，支持直接发起推理或训练任务。
+- **参数估计**：集中展示观测包、物理模型版本、参数优化收敛曲线，以及先验与校准后的参数对比表；支持在表中直接修改参数，一键记为实测值或发回对话继续校准。
+- **资产**：统一拖拽导入、分类浏览、本地预览摘要，并可在右侧编辑器打开原文件。
+- **Runs**：查看历史运行、本地/远端文件清单、指标曲线、数值体检卡片与一键导出 ZIP。
+- **3D & 视频**：内置 Three.js 交互式 3D 回放（拖拽视角、时间轴、线框）与 `rollout.mp4` 播放器。
 
-对话与工作台通过 **SSE 事件总线**实时双向同步：提交/完成校准自动切到 **参数估计** 面板展示收敛曲线与参数变化，正向推理与渲染完成自动切到 **3D & 视频** 回放。
+工作台与模型通过 **SSE 事件总线**实现双向协同：模型跑完参数估计会自动打开**参数估计**页，跑完仿真会自动展开 **3D & 视频**回放；人也可以直接在工作台调整参数或发起操作，把上下文发回左侧对话。
 
-## 4. 技能：领域规范与双 Skill 分层
+## 4. 技能：领域流程与物理规范（Skill）
 
-插件定义“工具能力”，**Skill** 指导模型“按物理建模规范执行”，仓库当前内置两套技能（同步镜像至 `.agents/skills/`）：
+插件只提供“能做什么”，**Skill** 教模型“该怎么做”。当前内置两套技能：
 
-- **`nedo` Skill**（`code/pcagent/skills/nedo/SKILL.md`）：覆盖 RTX 5090（`sm_120`）多卡共享安全预检、NeDO 推理/渲染/训练标准流程、物理参数单位边界与数值诊断调参树。
-- **`cloth-modeling` Skill**（`code/pcagent/skills/cloth-modeling/SKILL.md`）：覆盖布料 Real2Sim 六阶段全流程——只读观测入库、缺失项与 $k/\rho$ 质量-刚度简并风险披露、先验参考表（仅用户显式确认后记账）、`pcagent-inv` 三维轨迹提取、单进程热驻留 CMA-ES 参数辨识与双门槛验收、以及 `pcagent_branch_trajectory` 未见轨迹正向预测，同时约束本地 Windows 零 Python / 禁全仓 `grep`。
+- **`nedo` 技能**（`code/pcagent/skills/nedo/SKILL.md`）：定义多卡安全选卡、NeDO 推理/渲染/训练标准步骤、常见物理参数范围与数值异常调参方向。
+- **`cloth-modeling` 技能**（`code/pcagent/skills/cloth-modeling/SKILL.md`）：定义布料建模与参数估计流程——先检查观测缺失项并向用户说明风险（不替用户擅自猜参数），再建立版本化物理模型、调用求解器在环搜索刚度参数，最后用校准后的模型预测新轨迹下的布料运动。
 
-## 5. 整体架构、数据规格与实测验证
+## 5. 整体实现与数据流
 
-所有核心逻辑沉淀在框架无关的 **Core 引擎**（`code/pcagent/core/src/`），由单例 `pcagent-runtime.ts` 同时服务 Pi 插件与 Next.js API：
+所有核心能力沉淀在与框架无关的 **Core 引擎**（`code/pcagent/core/src/`），通过单一后端实例（`pcagent-runtime.ts`）同时服务 Pi 插件和 Web API，保证对话与工作台状态完全一致：
 
-1. **统一 4 分区工作区（`pcagent_workspace/`）**：
-   - `observations/<obs_id>/`（只读原始数据 `raw/` + SHA-256 清单 + 用户确认历史 `observation.json`）。
-   - `models/<pm_task_slug_vN>/`（不可变 `PhysicalModelIR` 版本 `model.json` + 确定性编译输出 `compiled/nedo/`）。
-   - `assets/{configs,meshes,weights,media,other}/`（去重归档输入资产库）。
-   - `runs/<kind>_<case>_<timestamp>_<id>/`（不可覆盖运行记录，含 `calibration.jsonl`、`metrics.jsonl`、`rollout.npz`、`rollout.mp4`）。
-2. **双环境隔离与协议边界（ADR-0003 / ADR-0004）**：远程节点隔离 `nedo`（NeDO 求解 + 纯 Python `cma`）与 `pcagent-inv`（MIT `PhysTwin` 观测前端），始终只读调用 `import nedo`，不修改上游求解器源码，不混入 AGPL/NC 依赖。
-3. **RTX 5090 实机闭环验证（`media_5090_8#gpu`）**：
-   - 观测数据：MIT `PhysTwin` 真实布料样本 `double_lift_cloth_1`（116 帧 @30 fps、441 顶点 / 800 面片、4 抓手轨迹）转换为 `obs_phystwin_double_lift_cloth_1`。
-   - 参数校准：单进程热 CMA-ES 12–20 轮评估约 38–86 秒完成，误差严格下降（基线 `11.726 mm` → 校准 `11.683–11.689 mm`），`nedo_diagnose` 全 `OK`（坏边率 `0.00%`，穿透 `0.00 mm`），并发轮询下精确幂等晋升唯一 `optimized` 版本。
-   - 未见轨迹预测：通过 `pcagent_branch_trajectory` 一步派生并编译 `double_corner_pull`（自动安全限幅至对角总伸长 ≤12%），1299 步推理 3.04 秒完成（`edge_p99=1.252`，`edge_max=1.566`，坏边率 `0.00%`），6 秒渲染 MP4 并在工作台弹出 3D + 视频回放。
-   - 自动化测试：核心与扩展单元测试 **43/43 全部通过**，`next build --webpack` 编译与 TypeScript 检查 0 错误。
+1. **本地零 Python 解析**：纯 TypeScript 读取 `.npz` / `.npy` / `.yaml` / `.pt` 文件与 ZIP 打包，本地无需安装 Python 即可检查观测轨迹、预览资产和驱动 3D 回放。
+2. **远端多环境安全直连**：复用本机 `~/.ssh/config` 直连 Linux RTX 5090，隔离观测提取环境与 NeDO 求解环境，远端任务独立后台运行并记录精确进程号，互不干扰。
+3. **统一 4 分区工作区（`pcagent_workspace/`）**：
+   - `observations/`：只读归档的原始观测数据与用户确认记录。
+   - `models/`：不可变版本化物理模型与对应的 NeDO 编译产物。
+   - `assets/`：自动去重归档的输入资产库。
+   - `runs/`：不可覆盖的单次运行目录，同步日志、配置、优化曲线、指标与 3D/视频结果。
