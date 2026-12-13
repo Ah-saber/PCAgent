@@ -128,6 +128,7 @@ export class CalibrationRunner {
   private readonly transport: RemoteTransport;
   private readonly targetStore: ComputeTargetStore;
   private readonly modelStore: PhysicalModelStore;
+  private readonly inFlightPolls = new Map<string, Promise<NedoRunRecord>>();
   private readonly scriptPath: string;
   private readonly largeArtifactThresholdBytes: number;
   private readonly onRunChanged?: (
@@ -390,6 +391,20 @@ export class CalibrationRunner {
   }
 
   async pollCalibration(runId: string): Promise<NedoRunRecord> {
+    const existing = this.inFlightPolls.get(runId);
+    if (existing) {
+      return existing;
+    }
+    const task = this.pollCalibrationInternal(runId).finally(() => {
+      if (this.inFlightPolls.get(runId) === task) {
+        this.inFlightPolls.delete(runId);
+      }
+    });
+    this.inFlightPolls.set(runId, task);
+    return task;
+  }
+
+  private async pollCalibrationInternal(runId: string): Promise<NedoRunRecord> {
     const run = this.getRun(runId);
     if (!run) throw new Error(`Calibration run not found: ${runId}`);
     const target = this.requireTarget(run.targetId);
@@ -537,39 +552,58 @@ export class CalibrationRunner {
       if (processExitedOk) {
         if (acceptance.acceptancePassed) {
           run.status = "completed";
-          // Auto-promote validated optimized parameters into a new immutable PhysicalModelIR version once
+          // Auto-promote validated optimized parameters into a new immutable PhysicalModelIR version ONCE (idempotent across restarts/concurrent callers)
+          if (!summary.promotedModelId && run.modelId) {
+            const latestDiskRun = this.getRun(run.runId);
+            if (latestDiskRun?.calibration?.promotedModelId) {
+              summary.promotedModelId = latestDiskRun.calibration.promotedModelId;
+            }
+          }
           if (!summary.promotedModelId && run.modelId) {
             const parentModel = this.modelStore.get(run.modelId);
             if (parentModel) {
-              const updatedParams: Record<string, PhysicalParameterEntry> = {};
-              for (const [k, prevEntry] of Object.entries(parentModel.parameters)) {
-                const calibratedVal = bestCandidate.params[k];
-                if (typeof calibratedVal === "number" && Number.isFinite(calibratedVal) && calibratedVal !== prevEntry.value) {
-                  updatedParams[k] = {
-                    ...prevEntry,
-                    value: calibratedVal,
-                    provenance: "optimized",
-                    source: `cmaes_calibration:${run.runId}`,
-                  };
-                } else {
-                  updatedParams[k] = { ...prevEntry };
+              const calibrationSourceTag = `cmaes_calibration:${run.runId}`;
+              const alreadyPromoted = this.modelStore
+                .list({ taskType: parentModel.taskType, slug: parentModel.slug })
+                .find(
+                  (m) =>
+                    m.lineage.parentModelId === parentModel.modelId &&
+                    m.lineage.sourceRunId === run.runId &&
+                    Object.values(m.parameters).some((p) => p.source === calibrationSourceTag),
+                );
+              if (alreadyPromoted) {
+                summary.promotedModelId = alreadyPromoted.modelId;
+              } else {
+                const updatedParams: Record<string, PhysicalParameterEntry> = {};
+                for (const [k, prevEntry] of Object.entries(parentModel.parameters)) {
+                  const calibratedVal = bestCandidate.params[k];
+                  if (typeof calibratedVal === "number" && Number.isFinite(calibratedVal) && calibratedVal !== prevEntry.value) {
+                    updatedParams[k] = {
+                      ...prevEntry,
+                      value: calibratedVal,
+                      provenance: "optimized",
+                      source: calibrationSourceTag,
+                    };
+                  } else {
+                    updatedParams[k] = { ...prevEntry };
+                  }
                 }
+                const promoted = this.modelStore.createNewVersion(parentModel.modelId, {
+                  parameters: updatedParams,
+                  sourceRunId: run.runId,
+                  note: `CMA-ES calibration accepted (objective ${priorBaseline.objective} -> ${bestCandidate.objective} mm)`,
+                  calibrationMetrics: {
+                    baselineObjectiveMm: priorBaseline.objective,
+                    calibratedObjectiveMm: bestCandidate.objective,
+                    baselineChamferMm: priorBaseline.chamferMm,
+                    calibratedChamferMm: bestCandidate.chamferMm,
+                    baselineTrackedRmseMm: priorBaseline.trackedRmseMm,
+                    calibratedTrackedRmseMm: bestCandidate.trackedRmseMm,
+                    validationMode: summary.validationMode,
+                  },
+                });
+                summary.promotedModelId = promoted.modelId;
               }
-              const promoted = this.modelStore.createNewVersion(parentModel.modelId, {
-                parameters: updatedParams,
-                sourceRunId: run.runId,
-                note: `CMA-ES calibration accepted (objective ${priorBaseline.objective} -> ${bestCandidate.objective} mm)`,
-                calibrationMetrics: {
-                  baselineObjectiveMm: priorBaseline.objective,
-                  calibratedObjectiveMm: bestCandidate.objective,
-                  baselineChamferMm: priorBaseline.chamferMm,
-                  calibratedChamferMm: bestCandidate.chamferMm,
-                  baselineTrackedRmseMm: priorBaseline.trackedRmseMm,
-                  calibratedTrackedRmseMm: bestCandidate.trackedRmseMm,
-                  validationMode: summary.validationMode,
-                },
-              });
-              summary.promotedModelId = promoted.modelId;
             }
           }
         } else {

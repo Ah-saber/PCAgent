@@ -225,6 +225,116 @@ describe("Issue 004 — NeDO-Shell hot CMA-ES CalibrationRunner, acceptance gate
     }
   });
 
+  it("coalesces concurrent pollCalibration calls and prevents duplicate model promotion across instances", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "pcagent-calib-race-"));
+    try {
+      const fake = new FakeTransportAdapter();
+      const targetStore = new ComputeTargetStore(tmp);
+      const modelStore = new PhysicalModelStore(tmp);
+      const runner = new CalibrationRunner(fake, targetStore, modelStore, tmp);
+
+      const v1 = createConfirmedClothModel(modelStore, "race-cloth");
+      const obsTracks = join(tmp, "obs_tracks.json");
+      writeFileSync(obsTracks, JSON.stringify({ timestamps: [0, 0.1, 0.2] }), "utf8");
+
+      const run = await runner.submitClothCalibration({
+        targetId: "media_5090_8",
+        gpuId: 0,
+        modelId: v1.modelId,
+        obsTracksPath: obsTracks,
+      });
+      const outDir = `${run.remoteRunDir}/output`;
+      const calibJsonl = [
+        JSON.stringify({
+          evalIndex: 0,
+          generation: 0,
+          params: { density: 0.25, tri_ke: 15, tri_ka: 30, edge_ke: 0.003, friction: 0.6 },
+          chamferMm: 20.0,
+          trackedRmseMm: 18.0,
+          objective: 19.0,
+          elapsedSeconds: 1.0,
+          isBaseline: true,
+        }),
+        JSON.stringify({
+          evalIndex: 1,
+          generation: 1,
+          params: { density: 0.25, tri_ke: 22, tri_ka: 44, edge_ke: 0.005, friction: 0.6 },
+          chamferMm: 12.0,
+          trackedRmseMm: 10.0,
+          objective: 11.0,
+          elapsedSeconds: 1.1,
+          isBest: true,
+        }),
+      ].join("\n");
+      const calibResult = {
+        modelId: v1.modelId,
+        validationMode: "full_sequence",
+        optimizer: "cmaes",
+        totalEvals: 2,
+        priorBaseline: {
+          params: { density: 0.25, tri_ke: 15, tri_ka: 30, edge_ke: 0.003, friction: 0.6 },
+          chamferMm: 20.0,
+          trackedRmseMm: 18.0,
+          objective: 19.0,
+        },
+        bestCandidate: {
+          params: { density: 0.25, tri_ke: 22, tri_ka: 44, edge_ke: 0.005, friction: 0.6 },
+          chamferMm: 12.0,
+          trackedRmseMm: 10.0,
+          objective: 11.0,
+        },
+      };
+      fake.seedRemoteFile(`${outDir}/calibration.jsonl`, calibJsonl);
+      fake.seedRemoteFile(`${outDir}/calibration_result.json`, JSON.stringify(calibResult));
+      fake.seedRemoteFile(`${outDir}/result.json`, JSON.stringify({ status: "complete", steps: 60, total_steps: 60, seconds: 1.5 }));
+      fake.seedRemoteFile(
+        `${outDir}/metrics.jsonl`,
+        JSON.stringify({ step: 60, edge_p99: 1.05, edge_max: 1.15, bad_edge_fraction: 0, vt_dropped_last_query: 0, ee_dropped_last_query: 0 }),
+      );
+
+      let probeCount = 0;
+      fake.onCommand(/ALIVE=/, async () => {
+        probeCount += 1;
+        await new Promise((r) => setTimeout(r, 25));
+        return {
+          exitCode: 0,
+          stdout: [
+            "ALIVE=0",
+            "EXIT=0",
+            `SIZE:${outDir}/calibration.jsonl=${calibJsonl.length}`,
+            `SIZE:${outDir}/calibration_result.json=300`,
+            `SIZE:${outDir}/result.json=80`,
+            `SIZE:${outDir}/metrics.jsonl=120`,
+          ].join("\n"),
+          stderr: "",
+        };
+      });
+
+      // Fire 5 simultaneous polls on the same runner (simulates agent wait_seconds + Workbench UI polling concurrently)
+      const results = await Promise.all(Array.from({ length: 5 }, () => runner.pollCalibration(run.runId)));
+      assert.equal(probeCount, 1, "Concurrent pollCalibration calls should coalesce into a single remote probe");
+      const promotedIds = new Set(results.map((r) => r.calibration?.promotedModelId));
+      assert.equal(promotedIds.size, 1);
+      const [promotedId] = Array.from(promotedIds);
+      assert.ok(promotedId);
+      assert.equal(modelStore.list({ slug: "race-cloth" }).length, 2, "Must promote exactly ONE v2 model, not 5 duplicates");
+
+      // Even a brand-new CalibrationRunner instance polling the same run with stale run.json (no promotedModelId) must reuse existing v2
+      const staleRunPath = join(run.localRunDir, "run.json");
+      const staleRecord = JSON.parse(readFileSync(staleRunPath, "utf8"));
+      delete staleRecord.calibration.promotedModelId;
+      staleRecord.status = "running";
+      writeFileSync(staleRunPath, JSON.stringify(staleRecord, null, 2), "utf8");
+
+      const runner2 = new CalibrationRunner(fake, targetStore, modelStore, tmp);
+      const rePolled = await runner2.pollCalibration(run.runId);
+      assert.equal(rePolled.calibration?.promotedModelId, promotedId);
+      assert.equal(modelStore.list({ slug: "race-cloth" }).length, 2, "Idempotent disk guard must reuse existing promoted model");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("marks failed_validation without promoting a model when error fails to improve OR diagnostics are critical", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "pcagent-calib-reject-"));
     try {

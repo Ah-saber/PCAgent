@@ -17,6 +17,7 @@ export * from "./observation/observation-store.ts";
 export * from "./observation/observation-validator.ts";
 export * from "./model/ir-validator.ts";
 export * from "./model/model-store.ts";
+export * from "./model/trajectory-builder.ts";
 export * from "./adapters/types.ts";
 export * from "./adapters/nedo-cloth-adapter.ts";
 export * from "./calibration/calibration-runner.ts";

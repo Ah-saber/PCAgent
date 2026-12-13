@@ -1,5 +1,5 @@
-import { basename } from "node:path";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import {
   ApprovalGate,
   CalibrationRunner,
@@ -10,6 +10,7 @@ import {
   PhysicalModelStore,
   WorkbenchEventBus,
   WorkspaceAssetStore,
+  branchClothTrajectory,
   formatObservationValidationText,
   formatPreflightSummary,
   inspectAsset,
@@ -18,6 +19,8 @@ import {
   validateObservation,
   type CalibrationParamSpec,
   type CalibrationValidationMode,
+  type ClothCornerKey,
+  type ClothTrajectoryPreset,
   type ComputeTarget,
   type PhysicalBoundarySpec,
   type PhysicalModelIR,
@@ -909,7 +912,8 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
     pi.registerTool({
       name: "pcagent_list_models",
       label: "List Physical Model IRs",
-      description: "List immutable versioned Physical Model IRs stored in `pcagent_workspace/models/` with provenance provenance tags.",
+      description:
+        "List immutable versioned Physical Model IRs stored in `pcagent_workspace/models/` with provenance tags and lineage. ALWAYS call this tool first to inspect existing models instead of running `bash ls`/`grep` across the workspace or `code/pcagent`.",
       parameters: {
         type: "object",
         properties: {
@@ -1029,12 +1033,133 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
             remoteBaseConfigPath: typeof params.remote_base_config === "string" ? params.remote_base_config : undefined,
           });
           const fileList = bundle.files.map((f) => `${f.name} (${f.kind}, ${f.sizeBytes} B)`).join(", ");
+          const planYamlText = readFileSync(bundle.entryConfigPath, "utf8");
+          const uploadPaths = bundle.files
+            .filter((f) => f.name.endsWith(".npz"))
+            .map((f) => `${f.path} -> ${f.name}`)
+            .join(", ");
           return okResult(
-            `Compiled ${model.modelId} -> ${bundle.solver} at ${bundle.outputDir}: ${fileList}`,
-            { bundle },
+            [
+              `Compiled ${model.modelId} -> ${bundle.solver} at ${bundle.outputDir}: ${fileList}`,
+              `Upload assets for nedo_submit_infer: ${uploadPaths}`,
+              `plan.yaml (${bundle.entryConfigPath}):\n${planYamlText.trim()}`,
+            ].join("\n"),
+            { bundle, planYaml: planYamlText },
           );
         } catch (err) {
           return errResult(`pcagent_compile_model failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    // 21b. Branch an existing Cloth PhysicalModelIR with a safe procedural unseen trajectory (and optional NeDO compile)
+    pi.registerTool({
+      name: "pcagent_branch_trajectory",
+      label: "Branch Cloth Model with Unseen Trajectory",
+      description:
+        "Create a new immutable Cloth Physical Model version from an existing `parent_model_id` (inheriting its calibrated parameters and rest mesh) while replacing `boundary` with a physically safe procedural manipulation trajectory (`single_corner_lift`, `double_corner_pull`, `two_edge_lift`, or `free_drop`). Automatically enforces diagonal strain safety bounds and optionally compiles NeDO assets (`garment.npz`, `body.npz`, `plan.yaml`) in one step. ALWAYS use this tool instead of reading source code or writing custom `.scratch` scripts to construct unseen cloth trajectories.",
+      parameters: {
+        type: "object",
+        required: ["parent_model_id", "preset"],
+        properties: {
+          parent_model_id: {
+            type: "string",
+            description: "Existing Cloth PhysicalModelIR modelId (e.g. calibrated/optimized model) to inherit mesh & parameters from",
+          },
+          preset: {
+            type: "string",
+            enum: ["single_corner_lift", "double_corner_pull", "two_edge_lift", "free_drop"],
+            description: "Procedural unseen cloth trajectory preset",
+          },
+          name: { type: "string", description: "Optional display name for the new model version" },
+          frames: { type: "integer", description: "Number of trajectory frames (default: parent frame count or 116)" },
+          fps: { type: "number", description: "Frame rate in Hz (default: parent fps or 30)" },
+          lift_height_m: { type: "number", description: "Vertical lift/drop height in meters (default: 0.24-0.28 m)" },
+          lateral_shift_m: {
+            type: "number",
+            description: "Horizontal shift/pull distance in meters (auto-clamped on double_corner_pull so diagonal strain stays <=12%)",
+          },
+          corner: {
+            type: "string",
+            enum: ["min_x_min_z", "max_x_max_z", "min_x_max_z", "max_x_min_z"],
+            description: "Target corner for single_corner_lift (default: min_x_min_z)",
+          },
+          pins_per_corner: { type: "integer", description: "Number of grasped vertices per corner cluster (1..4, default: 2)" },
+          hold_seconds: { type: "number", description: "Hold duration at end of trajectory in seconds (default: 0.5)" },
+          ground_height: { type: "number", description: "Optional ground height override in meters" },
+          note: { type: "string", description: "Optional lineage note" },
+          auto_compile: {
+            type: "boolean",
+            description: "Automatically compile garment.npz, body.npz, and plan.yaml for NeDO right after branching (default: true)",
+          },
+          remote_base_config: {
+            type: "string",
+            description: "Optional remote base_config path to embed in plan.yaml when auto_compile is true",
+          },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.modelStore) {
+          return errResult("PhysicalModelStore is not configured in this runtime.");
+        }
+        try {
+          const parentModelId = String(params.parent_model_id ?? "").trim();
+          const preset = String(params.preset ?? "single_corner_lift") as ClothTrajectoryPreset;
+          const result = branchClothTrajectory(deps.modelStore, parentModelId, {
+            preset,
+            name: typeof params.name === "string" ? params.name : undefined,
+            frames: typeof params.frames === "number" ? params.frames : undefined,
+            fps: typeof params.fps === "number" ? params.fps : undefined,
+            liftHeightM: typeof params.lift_height_m === "number" ? params.lift_height_m : undefined,
+            lateralShiftM: typeof params.lateral_shift_m === "number" ? params.lateral_shift_m : undefined,
+            corner: typeof params.corner === "string" ? (params.corner as ClothCornerKey) : undefined,
+            pinsPerCorner: typeof params.pins_per_corner === "number" ? params.pins_per_corner : undefined,
+            holdSeconds: typeof params.hold_seconds === "number" ? params.hold_seconds : undefined,
+            groundHeight: typeof params.ground_height === "number" ? params.ground_height : undefined,
+            note: typeof params.note === "string" ? params.note : undefined,
+          });
+
+          deps.workbenchBus?.emit({
+            action: "models_updated",
+            message: `已从 ${parentModelId} 派生新轨迹模型 ${result.model.modelId} (${preset})`,
+          });
+
+          const lines = [
+            `Branched immutable model ${result.model.modelId} from ${parentModelId}: ${result.summaryText}`,
+          ];
+          if (result.safetyNotes.length > 0) {
+            lines.push(`Safety notes: ${result.safetyNotes.join(" | ")}`);
+          }
+
+          let bundle: ReturnType<NedoClothAdapter["compile"]> | undefined;
+          let planYamlText: string | undefined;
+          if (params.auto_compile !== false) {
+            const adapter = new NedoClothAdapter();
+            const outDir = join(deps.modelStore.spec.modelsDir, result.model.modelId, "compiled", "nedo");
+            bundle = adapter.compile(result.model, outDir, {
+              remoteBaseConfigPath: typeof params.remote_base_config === "string" ? params.remote_base_config : undefined,
+            });
+            planYamlText = readFileSync(bundle.entryConfigPath, "utf8");
+            const fileList = bundle.files.map((f) => `${f.name} (${f.kind}, ${f.sizeBytes} B)`).join(", ");
+            const uploadPaths = bundle.files
+              .filter((f) => f.name.endsWith(".npz"))
+              .map((f) => `${f.path} -> ${f.name}`)
+              .join(", ");
+            lines.push(
+              `Compiled NeDO bundle at ${bundle.outputDir}: ${fileList}`,
+              `Upload assets for nedo_submit_infer: ${uploadPaths}`,
+              `plan.yaml (${bundle.entryConfigPath}):\n${planYamlText.trim()}`,
+            );
+          }
+
+          return okResult(lines.join("\n"), {
+            model: result.model,
+            pinnedVertexIds: result.pinnedVertexIds,
+            safetyNotes: result.safetyNotes,
+            ...(bundle ? { bundle, planYaml: planYamlText } : {}),
+          });
+        } catch (err) {
+          return errResult(`pcagent_branch_trajectory failed: ${err instanceof Error ? err.message : String(err)}`);
         }
       },
     });

@@ -13,6 +13,7 @@ import {
   PhysicalModelStore,
   WorkbenchEventBus,
   WorkspaceAssetStore,
+  branchClothTrajectory,
   inspectAsset,
   parseSimpleYaml,
   readNpzArrays,
@@ -377,6 +378,49 @@ describe("Issue 003 — Four-task PhysicalModelIR, Provenance gate & NedoClothAd
       const compRes = await tools.get("pcagent_compile_model").execute("m4", { model_id: v2Id });
       assert.ok(!compRes.isError);
       assert.ok(existsSync(compRes.details.bundle.entryConfigPath));
+      assert.match(compRes.content[0].text, /plan\.yaml/);
+      assert.match(compRes.content[0].text, /garment\.npz/);
+
+      // Branch procedural unseen trajectory with strain clamp & auto_compile in 1 tool call
+      const branchRes = await tools.get("pcagent_branch_trajectory").execute("m5", {
+        parent_model_id: v2Id,
+        preset: "double_corner_pull",
+        lift_height_m: 0.24,
+        lateral_shift_m: 0.15, // intentionally excessive to trigger diagonal <=12% safety clamp
+        pins_per_corner: 1,
+        frames: 24,
+        auto_compile: true,
+      });
+      assert.ok(!branchRes.isError, branchRes.content[0].text);
+      const v3 = branchRes.details.model;
+      assert.equal(v3.lineage.parentModelId, v2Id);
+      assert.equal(v3.parameters.density.value, 0.18);
+      assert.equal(v3.parameters.density.provenance, "measured");
+      assert.equal(v3.boundary.mode, "pinned_grasp");
+      assert.equal(v3.boundary.graspTracks.length, 2);
+      assert.ok(branchRes.details.safetyNotes.length > 0, "Excessive double_corner_pull should emit safety clamp note");
+      assert.ok(existsSync(branchRes.details.bundle.entryConfigPath));
+      assert.match(branchRes.content[0].text, /Compiled NeDO bundle/);
+
+      // Verify diagonal distance growth stays within 12% safety bound
+      const [trackA, trackB] = v3.boundary.graspTracks;
+      const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+      const startDist = dist(trackA.positions[0], trackB.positions[0]);
+      const endDist = dist(trackA.positions[trackA.positions.length - 1], trackB.positions[trackB.positions.length - 1]);
+      assert.ok(endDist <= startDist * 1.121, `Expected endDist (${endDist}) <= 1.12 * startDist (${startDist})`);
+
+      // Direct core helper supports single_corner_lift, two_edge_lift, and free_drop
+      const liftRes = branchClothTrajectory(modelStore, v2Id, { preset: "single_corner_lift", frames: 20, pinsPerCorner: 1 });
+      assert.equal(liftRes.model.boundary.mode, "pinned_grasp");
+      assert.equal(liftRes.pinnedVertexIds.length, 1);
+
+      const edgeRes = branchClothTrajectory(modelStore, v2Id, { preset: "two_edge_lift", frames: 20, pinsPerCorner: 1 });
+      assert.equal(edgeRes.model.boundary.mode, "pinned_grasp");
+      assert.equal(edgeRes.pinnedVertexIds.length, 2);
+
+      const dropRes = branchClothTrajectory(modelStore, v2Id, { preset: "free_drop", frames: 20, liftHeightM: 0.3 });
+      assert.equal(dropRes.model.boundary.mode, "free_drop");
+      assert.equal(dropRes.pinnedVertexIds.length, 0);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
