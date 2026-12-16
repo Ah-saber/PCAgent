@@ -21,3 +21,4 @@ export * from "./model/trajectory-builder.ts";
 export * from "./adapters/types.ts";
 export * from "./adapters/nedo-cloth-adapter.ts";
 export * from "./calibration/calibration-runner.ts";
+export * from "./blender/blender-runner.ts";

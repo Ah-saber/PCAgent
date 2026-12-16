@@ -29,6 +29,8 @@ import { DebugPanel, DebugPanelBoundary } from "./DebugPanel";
 import { SessionChatPanel } from "./SessionChatPanel";
 import { TerminalPanel } from "./TerminalPanel";
 import { PcagentWorkbench } from "./PcagentWorkbench";
+import { SplineStudioShell } from "./studio/SplineStudioShell";
+import type { StudioSelectionPayload } from "@/lib/studio/studio-store";
 import type { WorkbenchCommandEvent } from "../../core/src/types";
 import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, terminalTabLabel, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { appendSideTab, restoreSideTabs, sideTabsKey } from "./side-tab-state";
@@ -582,6 +584,31 @@ export function AppShell() {
   const [fileTabs, setFileTabs] = useState<Tab[]>([]);
   const [activeFileTabId, setActiveFileTabId] = useState<string | null>(PCAGENT_TAB_ID);
   const [pcagentCommand, setPcagentCommand] = useState<WorkbenchCommandEvent | null>(null);
+  const [studioLayout, setStudioLayout] = useState<"studio" | "classic">("studio");
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("pcagent-layout-mode");
+      if (saved === "classic" || saved === "studio") setStudioLayout(saved);
+    } catch {
+      // Browser storage is best-effort.
+    }
+  }, []);
+  const studioSidebarInitializedRef = useRef(false);
+  useEffect(() => {
+    if (studioSidebarInitializedRef.current) return;
+    if (studioLayout === "studio" && !isMobile) {
+      studioSidebarInitializedRef.current = true;
+      setSidebarOpen(false);
+    }
+  }, [isMobile, studioLayout]);
+  const handleSetStudioLayout = useCallback((next: "studio" | "classic") => {
+    setStudioLayout(next);
+    try {
+      localStorage.setItem("pcagent-layout-mode", next);
+    } catch {
+      // Browser storage is best-effort.
+    }
+  }, []);
   const [keptFileTabIds, setKeptFileTabIds] = useState<string[]>([]);
   const effectiveKeptFileTabIds = useMemo(
     () => updateKeptFileTabIds(
@@ -1471,7 +1498,11 @@ export function AppShell() {
             ev.action === "show_run" ||
             ev.action === "show_viewer" ||
             ev.action === "show_video" ||
-            ev.action === "show_assets"
+            ev.action === "show_assets" ||
+            ev.action === "show_studio" ||
+            ev.action === "load_scene" ||
+            ev.action === "show_render" ||
+            ev.action === "focus_object"
           ) {
             setActiveFileTabId(PCAGENT_TAB_ID);
             setRightPanelOpen(true);
@@ -1507,6 +1538,25 @@ export function AppShell() {
       input.sendPrompt(prompt);
     } else {
       input.setText(prompt);
+      input.focus();
+    }
+  }, []);
+
+  const handleStudioSendPayload = useCallback((payload: StudioSelectionPayload) => {
+    const input = chatInputRef.current;
+    if (!input) return;
+    if (payload.chips?.length) {
+      input.addStudioChips(payload.chips);
+    }
+    if (payload.mode === "send") {
+      input.sendPrompt(payload.prompt, payload.images, payload.chips);
+    } else {
+      if (payload.images?.length) {
+        input.addImages(payload.images);
+      }
+      if (payload.prompt.trim()) {
+        input.setText(payload.prompt);
+      }
       input.focus();
     }
   }, []);
@@ -2562,7 +2612,9 @@ export function AppShell() {
 
   return (
     <OpenSessionContext.Provider value={openSessionInPage}>
-    <div style={{
+    <div
+      data-pcagent-studio={studioLayout === "studio" && !isMobile ? "true" : undefined}
+      style={{
       display: "flex",
       width: "100%",
       height: "var(--app-viewport-height, 100dvh)",
@@ -2617,8 +2669,10 @@ export function AppShell() {
         />
       )}
 
-      {/* Center: chat */}
-      <div inert={rightPanelFullWidth} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0 }}>
+      {/* Center: chat & 3D Studio / Classic layout switch */}
+      {(() => {
+      const chatColumnSlot = (
+      <div inert={studioLayout === "classic" && rightPanelFullWidth} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, height: "100%" }}>
         {/* Top bar with sidebar toggle */}
         <div ref={topBarRef} style={{ flexShrink: 0, background: "var(--bg-panel)" }}>
         <div style={{ display: "flex", alignItems: "center", position: "relative", borderBottom: "1px solid var(--border)", height: "calc(var(--top-bar-height) + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)" }}>
@@ -3121,6 +3175,31 @@ export function AppShell() {
           ) : null}
         </div>
       </div>
+      );
+
+      if (studioLayout === "studio" && !isMobile) {
+        return (
+          <SplineStudioShell
+            chatSlot={chatColumnSlot}
+            command={pcagentCommand}
+            onToggleSidebar={handleSidebarToggle}
+            onSwitchClassicLayout={() => handleSetStudioLayout("classic")}
+            onOpenMcpSettings={() => openSettingsSection("mcp")}
+            onOpenFile={(filePath, fileName) => {
+              handleSetStudioLayout("classic");
+              handleOpenFile(filePath, fileName || getFileName(filePath), {
+                sourceSessionId: selectedSession?.id ?? null,
+              });
+            }}
+            onSendStudioPayload={handleStudioSendPayload}
+            onSendSimplePrompt={handlePcagentSendToModel}
+          />
+        );
+      }
+
+      return (
+      <>
+      {chatColumnSlot}
 
       <div
         aria-hidden="true"
@@ -3170,6 +3249,29 @@ export function AppShell() {
               onReorderTab={(source, target, after) => setPanelTabOrder(movePanelTab(panelTabs.map((tab) => tab.id), source, target, after))}
             />
           </div>
+          <button
+            type="button"
+            onClick={() => handleSetStudioLayout("studio")}
+            title="切换回 Spline 3D Studio 界面"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+              height: 24,
+              marginRight: 6,
+              padding: "0 8px",
+              borderRadius: 6,
+              border: "1px solid rgba(79, 140, 255, 0.45)",
+              background: "rgba(79, 140, 255, 0.14)",
+              color: "#7cb0ff",
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: "pointer",
+              flexShrink: 0,
+            }}
+          >
+            3D Studio
+          </button>
           <button
             type="button"
             className="file-panel-expand-button"
@@ -3309,6 +3411,9 @@ export function AppShell() {
           )}
         </div>
       </div>
+      </>
+      );
+      })()}
     </div>
     {settingsSection && (
       <SettingsPanel

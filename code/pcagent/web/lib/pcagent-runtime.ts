@@ -2,6 +2,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   ApprovalGate,
+  BlenderRunner,
   CalibrationRunner,
   ComputeTargetStore,
   NedoClothAdapter,
@@ -13,6 +14,7 @@ import {
   WorkspaceAssetStore,
   ensureWorkspaceLayout,
   migrateLegacyStateDir,
+  probeRemoteBlender,
   type RemoteTransport,
   type WorkspaceSpec,
 } from "../../core/src/index.ts";
@@ -24,6 +26,7 @@ export {
   loadRolloutForPlayback,
   parseCalibrationJsonl,
   parseJsonlLines,
+  probeRemoteBlender,
   runGpuPreflight,
   validateObservation,
   validatePhysicalModelIR,
@@ -45,6 +48,7 @@ export interface PcagentRuntime {
   modelStore: PhysicalModelStore;
   nedoClothAdapter: NedoClothAdapter;
   calibrationRunner: CalibrationRunner;
+  blenderRunner: BlenderRunner;
   workbenchBus: WorkbenchEventBus;
   runManager: NedoRunManager;
   approvalGate: ApprovalGate;
@@ -166,6 +170,33 @@ export function getPcagentRuntime(): PcagentRuntime {
       }
     },
   });
+  const blenderRunner = new BlenderRunner(transport, targetStore, stateDir, {
+    onRunChanged(run, event) {
+      if (event === "completed") {
+        workbenchBus.emit({ action: "runs_updated", runId: run.runId });
+        if (run.blender?.glbPath) {
+          workbenchBus.emit({
+            action: "load_scene",
+            runId: run.runId,
+            scenePath: run.blender.glbPath,
+            label: run.caseName,
+            message: `Blender 场景已生成：${run.caseName}`,
+          });
+        }
+        if (run.blender?.primaryImagePath || run.blender?.multiviewImagePath) {
+          workbenchBus.emit({
+            action: "show_render",
+            runId: run.runId,
+            imagePath: run.blender.primaryImagePath || run.blender.multiviewImagePath,
+            label: run.caseName,
+            message: `Blender Cycles 渲染完成：${run.caseName}`,
+          });
+        }
+      } else {
+        workbenchBus.emit({ action: "runs_updated", runId: run.runId });
+      }
+    },
+  });
   const approvalGate = new ApprovalGate();
   const extensionFactory = createPcagentExtension({
     transport,
@@ -176,6 +207,7 @@ export function getPcagentRuntime(): PcagentRuntime {
     observationStore,
     modelStore,
     calibrationRunner,
+    blenderRunner,
     workbenchBus,
   });
 
@@ -190,6 +222,7 @@ export function getPcagentRuntime(): PcagentRuntime {
     modelStore,
     nedoClothAdapter,
     calibrationRunner,
+    blenderRunner,
     workbenchBus,
     runManager,
     approvalGate,

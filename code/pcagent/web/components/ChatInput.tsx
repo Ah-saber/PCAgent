@@ -91,6 +91,7 @@ import {
   revokeImagePreview,
 } from "@/lib/composer-images";
 import type { AttachedImage } from "@/lib/composer-images";
+import type { StudioSelectionChip } from "../../core/src/types";
 export type { AttachedImage };
 export { filterModelOptions } from "./ModelSelector";
 
@@ -189,9 +190,11 @@ export interface ChatInputHandle {
   replaceMessage: (message: UserMessage) => void;
   prependText: (text: string) => void;
   addImages: (files: File[]) => void;
+  addStudioChips: (chips: StudioSelectionChip[]) => void;
+  clearStudioChips: () => void;
   rekeyDraft: (previousKey: string, nextKey: string) => void;
   restoreSubmission: (text: string, images?: ChatDraftImage[], targetDraftKey?: string) => void;
-  sendPrompt: (text: string) => void;
+  sendPrompt: (text: string, images?: File[], chips?: StudioSelectionChip[]) => void;
   focus: () => void;
 }
 
@@ -489,6 +492,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const [attachedReferences, setAttachedReferences] = useState<SessionReferenceTarget[]>(() => (
     draftKey ? getDraft(draftKey)?.references ?? [] : []
   ));
+  const [studioChips, setStudioChips] = useState<StudioSelectionChip[]>([]);
+  const studioChipsRef = useRef(studioChips);
+  studioChipsRef.current = studioChips;
   const trimmedValue = value.trimStart();
   const bashMode = attachedImages.length === 0 && attachedReferences.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
@@ -808,13 +814,53 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     addImages(files: File[]) {
       processImageFiles(files);
     },
-    sendPrompt(text: string) {
-      const trimmed = text.trim();
-      if (!trimmed) return;
+    addStudioChips(chips: StudioSelectionChip[]) {
+      if (!chips.length) return;
+      setStudioChips((prev) => {
+        const merged = [...prev];
+        for (const chip of chips) {
+          const idx = merged.findIndex((c) => c.id === chip.id);
+          if (idx >= 0) merged[idx] = chip;
+          else merged.push(chip);
+        }
+        studioChipsRef.current = merged;
+        return merged;
+      });
+    },
+    clearStudioChips() {
+      studioChipsRef.current = [];
+      setStudioChips([]);
+    },
+    sendPrompt(text: string, files?: File[], chips?: StudioSelectionChip[]) {
+      const mergedChips = chips && chips.length > 0 ? chips : studioChipsRef.current;
+      const chipBlock = mergedChips.length > 0
+        ? `[3D 视口选中上下文]\n${mergedChips.map((c) => `- ${c.label}${c.summary ? `：${c.summary}` : ""}${c.contextPrompt ? `\n  ${c.contextPrompt}` : ""}`).join("\n")}\n\n`
+        : "";
+      const finalText = `${chipBlock}${text.trim()}`.trim();
+      if (!finalText && (!files || files.length === 0)) return;
+      studioChipsRef.current = [];
+      setStudioChips([]);
+      if (files && files.length > 0) {
+        void (async () => {
+          const converted: AttachedImage[] = [];
+          for (const file of files.slice(0, MAX_ATTACHED_IMAGES)) {
+            if (!file.type.startsWith("image/")) continue;
+            const img = await readImageFile(file, file.type);
+            converted.push({ ...img, previewUrl: URL.createObjectURL(file) });
+          }
+          if (isStreaming && onFollowUp) {
+            onFollowUp(finalText || "请查看附带的 3D 视口截图并提出修改建议。", converted.length ? converted : undefined);
+          } else {
+            onSend(finalText || "请查看附带的 3D 视口截图并提出修改建议。", converted.length ? converted : undefined);
+          }
+          converted.forEach(revokeImagePreview);
+        })();
+        return;
+      }
       if (isStreaming && onFollowUp) {
-        onFollowUp(trimmed);
+        onFollowUp(finalText);
       } else {
-        onSend(trimmed);
+        onSend(finalText);
       }
     },
   }));
@@ -907,6 +953,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     clearImages();
     attachedReferencesRef.current = [];
     setAttachedReferences([]);
+    studioChipsRef.current = [];
+    setStudioChips([]);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
@@ -1034,16 +1082,23 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     holdStoredDraft,
   }), [attachedImages.length, clearInput, onBuiltinCommand]);
 
-  const handleSend = useCallback(() => sendDraft({
-    value,
-    attachedImages,
-    attachedReferencesRef,
-    onAudioUnlock,
-    isStreaming,
-    runBuiltinCommand,
-    clearInput,
-    onSend,
-  }), [value, attachedImages, isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+  const handleSend = useCallback(() => {
+    const chips = studioChipsRef.current;
+    const chipBlock = chips.length > 0
+      ? `[3D 视口选中上下文]\n${chips.map((c) => `- ${c.label}${c.summary ? `：${c.summary}` : ""}${c.contextPrompt ? `\n  ${c.contextPrompt}` : ""}`).join("\n")}\n\n`
+      : "";
+    const composedValue = chipBlock ? `${chipBlock}${value}` : value;
+    return sendDraft({
+      value: composedValue,
+      attachedImages,
+      attachedReferencesRef,
+      onAudioUnlock,
+      isStreaming,
+      runBuiltinCommand,
+      clearInput,
+      onSend,
+    });
+  }, [value, attachedImages, isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
 
   const slashQuery = !compact && value.startsWith("/") && !/\s/.test(value.slice(1))
     ? value.slice(1).toLowerCase()
@@ -1974,6 +2029,61 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           >
             <span style={{ minWidth: 0, flex: 1, padding: onDismissCompactError ? "4px 0" : 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{compactError}</span>
             {onDismissCompactError && <DismissButton onClick={onDismissCompactError} title={t("chat.dismissCompactError")} />}
+          </div>
+        )}
+        {/* 3D Studio selected object / marquee chips (Spline style) */}
+        {studioChips.length > 0 && (
+          <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+            {studioChips.map((chip) => (
+              <span
+                key={chip.id}
+                title={chip.summary || chip.contextPrompt || chip.label}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  maxWidth: 260,
+                  padding: "3px 5px 3px 8px",
+                  border: "1px solid rgba(79, 140, 255, 0.42)",
+                  borderRadius: 999,
+                  background: "rgba(79, 140, 255, 0.14)",
+                  color: "#cfe1ff",
+                  fontSize: 11.5,
+                  fontWeight: 500,
+                }}
+              >
+                <span style={{ color: "#7cb0ff", fontFamily: "var(--font-mono)" }}>↳</span>
+                <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {chip.label}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStudioChips((prev) => {
+                      const next = prev.filter((c) => c.id !== chip.id);
+                      studioChipsRef.current = next;
+                      return next;
+                    });
+                  }}
+                  aria-label="Remove 3D selection chip"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    width: 15,
+                    height: 15,
+                    borderRadius: "50%",
+                    border: "none",
+                    background: "rgba(255,255,255,0.08)",
+                    color: "#cfe1ff",
+                    cursor: "pointer",
+                    padding: 0,
+                  }}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
           </div>
         )}
         {/* Quoted sessions: chips beside the attachments, removed with the × */}

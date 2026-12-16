@@ -7,6 +7,10 @@ export interface EmitWorkbenchCommandInput {
   assetId?: string;
   filePath?: string;
   fileName?: string;
+  scenePath?: string;
+  objectName?: string;
+  imagePath?: string;
+  label?: string;
   showVideo?: boolean;
   message?: string;
 }

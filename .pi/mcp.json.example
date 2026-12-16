@@ -1,0 +1,22 @@
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "blenderwright": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["blenderwright"],
+      "description": "MIT-licensed local interactive Blender MCP server for live viewport sculpting, scene inspection, and direct VLM viewport screenshots.",
+      "enabled": true,
+      "timeout": 120,
+      "exposure": "direct",
+      "toolExposure": {
+        "capture_viewport": "direct"
+      }
+    }
+  },
+  "_notes": {
+    "usage": "Copy this file to .pi/mcp.json (remove _notes if your editor validates strictly against mcp.schema.json) to enable local interactive Blender MCP via uvx blenderwright (MIT).",
+    "vlmViewportNote": "Keeping exposure='direct' (and toolExposure.capture_viewport='direct') ensures live viewport screenshots reach the VLM directly as image blocks without intermediate codemode wrapping.",
+    "optionalExternalGplServer": "If you separately choose to install the external GPL-3.0 ahujasid/mcp-for-blender server yourself (not vendored by PCAgent), configure it in your personal ~/.pi/agent/mcp.json as a user-installed stdio server (e.g. command 'uvx', args ['blender-mcp'])."
+  }
+}

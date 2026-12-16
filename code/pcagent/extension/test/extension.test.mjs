@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ApprovalGate,
+  BlenderRunner,
   ComputeTargetStore,
   FakeTransportAdapter,
   NedoRunManager,
@@ -103,6 +104,99 @@ describe("PiHarnessExtension tools & ssh_exec approval gate", () => {
       assert.ok(!wbRes.isError);
       const recent = workbenchBus.getRecent(0);
       assert.ok(recent.some((e) => e.action === "open_file" && e.filePath === sampleYaml));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("registers blender_* tools, returns inline PNG image blocks for VLM QA, and emits SSE load_scene/show_render", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "pcagent-ext-blender-"));
+    try {
+      const targetStore = new ComputeTargetStore(tmp);
+      const transport = new FakeTransportAdapter();
+      const runManager = new NedoRunManager(transport, targetStore, tmp);
+      const approvalGate = new ApprovalGate({ defaultTimeoutMs: 5_000, defaultMode: "auto" });
+      const workbenchBus = new WorkbenchEventBus();
+      const blenderRunner = new BlenderRunner(transport, targetStore, tmp);
+      const tools = mountExtension({
+        transport,
+        targetStore,
+        runManager,
+        approvalGate,
+        blenderRunner,
+        workbenchBus,
+      });
+
+      for (const name of [
+        "blender_run_script",
+        "blender_render_views",
+        "blender_export_asset",
+        "blender_scene_qa",
+      ]) {
+        assert.ok(tools.has(name), `Missing Blender Pi tool: ${name}`);
+      }
+
+      const tinyPng = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64",
+      );
+      transport.setDefaultHandler((_target, command) => {
+        const match = command.match(/--out-dir['"]?\s+['"]?([^\s'"]+)/);
+        if (match) {
+          const outDir = match[1];
+          transport.seedRemoteFile(`${outDir}/render_cycles.png`, tinyPng);
+          transport.seedRemoteFile(`${outDir}/qa_multiview.png`, tinyPng);
+          transport.seedRemoteFile(`${outDir}/scene.glb`, Buffer.from("glTF", "utf8"));
+          transport.seedRemoteFile(
+            `${outDir}/qa_report.json`,
+            JSON.stringify({
+              ok: true,
+              objectCount: 3,
+              meshCount: 1,
+              lightCount: 1,
+              cameraCount: 1,
+              renderEngine: "CYCLES",
+              device: "OPTIX",
+              warnings: [],
+              issues: [],
+            }),
+          );
+          transport.seedRemoteFile(
+            `${outDir}/result.json`,
+            JSON.stringify({
+              ok: true,
+              action: "run_script",
+              blender_version: "5.2.6 LTS",
+              render_engine: "CYCLES",
+              device: "OPTIX",
+              outputs: {
+                render_cycles: `${outDir}/render_cycles.png`,
+                qa_multiview: `${outDir}/qa_multiview.png`,
+                scene_glb: `${outDir}/scene.glb`,
+                qa_report: `${outDir}/qa_report.json`,
+              },
+            }),
+          );
+        }
+        return { exitCode: 0, stdout: "Blender 5.2.6 LTS ok\n", stderr: "" };
+      });
+
+      const res = await tools.get("blender_run_script").execute("call-b1", {
+        target_id: "media_5090_8",
+        gpu_id: 2,
+        case_name: "ext-smoke",
+        script_content: "import bpy\n",
+      });
+      assert.ok(!res.isError, `blender_run_script failed: ${JSON.stringify(res)}`);
+      assert.equal(res.content[0].type, "text");
+      const imageBlocks = res.content.filter((b) => b.type === "image");
+      assert.ok(imageBlocks.length >= 1, "Expected inline PNG image block(s) for VLM visual self-check");
+      assert.equal(imageBlocks[0].mimeType, "image/png");
+      assert.ok(imageBlocks[0].data.length > 20);
+
+      const events = workbenchBus.getRecent(0);
+      assert.ok(events.some((e) => e.action === "load_scene" && e.scenePath?.endsWith("scene.glb")));
+      assert.ok(events.some((e) => e.action === "show_render" && e.imagePath?.endsWith(".png")));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

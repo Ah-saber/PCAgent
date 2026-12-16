@@ -3369,3 +3369,25 @@ span.token.table {
     display: none !important;
   }
 }
+
+/* PCAgent Spline 3D Studio dark obsidian token scope so embedded Pi ChatWindow
+   and composer blend seamlessly into the 3D Studio surface regardless of global theme. */
+[data-pcagent-studio="true"] {
+  color-scheme: dark;
+  --bg: #131419;
+  --bg-panel: #16171d;
+  --bg-hover: #1f212a;
+  --bg-selected: #252834;
+  --border: rgba(255, 255, 255, 0.08);
+  --text: #eceef4;
+  --text-muted: #9ca3b4;
+  --text-dim: #737b8e;
+  --accent: #4f8cff;
+  --accent-hover: #70a3ff;
+  --accent-contrast: #ffffff;
+  --user-bg: #1b1e28;
+  --user-border: rgba(79, 140, 255, 0.24);
+  --assistant-bg: #131419;
+  --tool-bg: #181a22;
+  --bg-subtle: rgba(255, 255, 255, 0.04);
+}

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
   ApprovalGate,
+  BlenderRunner,
   CalibrationRunner,
   ComputeTargetStore,
   NedoClothAdapter,
@@ -15,8 +16,10 @@ import {
   formatPreflightSummary,
   inspectAsset,
   inspectObservationRuntimeModalities,
+  probeRemoteBlender,
   runGpuPreflight,
   validateObservation,
+  type BlenderDevicePreference,
   type CalibrationParamSpec,
   type CalibrationValidationMode,
   type ClothCornerKey,
@@ -36,10 +39,16 @@ import {
  * Minimal structural subset of Pi's ExtensionAPI so this extension compiles cleanly both
  * standalone (under node --experimental-strip-types tests) and inside @earendil-works/pi-coding-agent.
  */
-export interface PiToolContentBlock {
-  type: "text";
-  text: string;
-}
+export type PiToolContentBlock =
+  | {
+      type: "text";
+      text: string;
+    }
+  | {
+      type: "image";
+      data: string;
+      mimeType: string;
+    };
 
 export interface PiToolResult {
   content: PiToolContentBlock[];
@@ -75,6 +84,7 @@ export interface PcagentExtensionDeps {
   observationStore?: ObservationStore;
   modelStore?: PhysicalModelStore;
   calibrationRunner?: CalibrationRunner;
+  blenderRunner?: BlenderRunner;
   workbenchBus?: WorkbenchEventBus;
   /** Optional override for ssh_exec approval wait timeout in tests. */
   approvalTimeoutMs?: number;
@@ -1277,6 +1287,338 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
           return okResult(lines.join("\n"), { run });
         } catch (err) {
           return errResult(`pcagent_calibration_status failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    // 24. Run headless bpy Python script on remote RTX 5090 Blender 5.2 LTS (Phase-3 Issue 001)
+    pi.registerTool({
+      name: "blender_run_script",
+      label: "Run Blender Script (Cycles)",
+      description:
+        "Execute a headless Blender 5.2 LTS `bpy` script on a remote RTX 5090 target with Cycles OptiX, optional 2x2 visual QA sheet, GLB export, and geometry QA. Returns rendered image(s) directly for visual self-check and pushes artifacts to 3D Studio.",
+      parameters: {
+        type: "object",
+        required: ["target_id"],
+        properties: {
+          target_id: { type: "string", description: "ComputeTarget id (e.g. 'media_5090_8')" },
+          gpu_id: { type: "integer", description: "Explicit idle GPU index (pick via gpu_preflight)" },
+          case_name: { type: "string", description: "Short slug for non-overwriting run directory" },
+          script_content: { type: "string", description: "Inline Python `bpy` script source" },
+          script_path: { type: "string", description: "Local path to a `.py` script file" },
+          blend_path: { type: "string", description: "Optional existing `.blend` file path to open before running script" },
+          render_cycles: { type: "boolean", description: "Render primary Cycles OptiX PNG (default true)" },
+          render_multiview: { type: "boolean", description: "Render 2x2 multi-view QA contact sheet (default true)" },
+          export_glb: { type: "boolean", description: "Export glTF 2.0 `.glb` for 3D Studio (default true)" },
+          run_qa: { type: "boolean", description: "Run scene geometry/camera QA (default true)" },
+          save_blend: { type: "boolean", description: "Save resulting `.blend` file (default false)" },
+          samples: { type: "integer", description: "Cycles sample count (default 64)" },
+          resolution: {
+            type: "array",
+            items: { type: "integer" },
+            description: "Optional [width, height] (default [1024, 1024])",
+          },
+          device: { type: "string", enum: ["OPTIX", "CUDA", "CPU"] },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.blenderRunner) {
+          return errResult("BlenderRunner is not configured in this runtime.");
+        }
+        try {
+          const resArr = Array.isArray(params.resolution) && params.resolution.length >= 2
+            ? ([Number(params.resolution[0]), Number(params.resolution[1])] as [number, number])
+            : undefined;
+          const run = await deps.blenderRunner.runScript({
+            targetId: String(params.target_id ?? ""),
+            gpuId: typeof params.gpu_id === "number" ? params.gpu_id : undefined,
+            caseName: typeof params.case_name === "string" ? params.case_name : undefined,
+            scriptContent: typeof params.script_content === "string" ? params.script_content : undefined,
+            scriptPath: typeof params.script_path === "string" ? params.script_path : undefined,
+            blendPath: typeof params.blend_path === "string" ? params.blend_path : undefined,
+            renderCycles: typeof params.render_cycles === "boolean" ? params.render_cycles : true,
+            renderMultiview: typeof params.render_multiview === "boolean" ? params.render_multiview : true,
+            exportGlb: typeof params.export_glb === "boolean" ? params.export_glb : true,
+            runQa: typeof params.run_qa === "boolean" ? params.run_qa : true,
+            saveBlend: typeof params.save_blend === "boolean" ? params.save_blend : false,
+            samples: typeof params.samples === "number" ? params.samples : undefined,
+            resolution: resArr,
+            device: typeof params.device === "string" ? (params.device as BlenderDevicePreference) : undefined,
+          });
+          const b = run.blender;
+          const lines = [
+            `Blender run ${run.runId} (${run.status}) on ${run.sshAlias} GPU ${run.gpuId}`,
+            b?.blenderVersion ? `Blender: ${b.blenderVersion}, engine=${b.renderEngine ?? "CYCLES"}, device=${b.device ?? "OPTIX"}` : "",
+            b?.qa ? `QA: ok=${b.qa.ok}, meshes=${b.qa.meshCount}, lights=${b.qa.lightCount}, cameras=${b.qa.cameraCount}, warnings=${b.qa.warnings.length}, issues=${b.qa.issues.length}` : "",
+            b?.primaryImagePath ? `Render PNG: ${b.primaryImagePath}` : "",
+            b?.multiviewImagePath ? `2x2 Multiview PNG: ${b.multiviewImagePath}` : "",
+            b?.glbPath ? `Exported GLB: ${b.glbPath}` : "",
+            run.error ? `Error: ${run.error}` : "",
+          ].filter(Boolean);
+
+          const content: PiToolContentBlock[] = [{ type: "text", text: lines.join("\n") }];
+          const imgPath = b?.multiviewImagePath || b?.primaryImagePath;
+          if (imgPath) {
+            const img = deps.blenderRunner.readImageAsBase64(imgPath);
+            if (img) content.push({ type: "image", data: img.data, mimeType: img.mimeType });
+          }
+          if (b?.primaryImagePath && b.primaryImagePath !== imgPath) {
+            const hero = deps.blenderRunner.readImageAsBase64(b.primaryImagePath);
+            if (hero) content.push({ type: "image", data: hero.data, mimeType: hero.mimeType });
+          }
+          if (deps.workbenchBus && run.status === "completed") {
+            if (b?.glbPath) {
+              deps.workbenchBus.emit({
+                action: "load_scene",
+                runId: run.runId,
+                scenePath: b.glbPath,
+                label: run.caseName,
+                message: `Blender GLB 场景已就绪：${run.caseName}`,
+              });
+            }
+            if (b?.primaryImagePath || b?.multiviewImagePath) {
+              deps.workbenchBus.emit({
+                action: "show_render",
+                runId: run.runId,
+                imagePath: b.primaryImagePath || b.multiviewImagePath,
+                label: run.caseName,
+                message: `Blender Cycles 渲染完成：${run.caseName}`,
+              });
+            }
+          }
+          return { content, details: { run }, isError: run.status === "failed" };
+        } catch (err) {
+          return errResult(`blender_run_script failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    // 25. Render 4-view 2x2 visual QA sheet + optional hero shot (Phase-3 Issue 001)
+    pi.registerTool({
+      name: "blender_render_views",
+      label: "Blender Multi-View Visual QA",
+      description:
+        "Render a 2x2 multi-view contact sheet (and optional hero Cycles OptiX shot) from a `.blend` or inline `bpy` script on RTX 5090, returning the rendered PNG(s) inline for VLM visual self-check.",
+      parameters: {
+        type: "object",
+        required: ["target_id"],
+        properties: {
+          target_id: { type: "string", description: "ComputeTarget id (e.g. 'media_5090_8')" },
+          gpu_id: { type: "integer", description: "Explicit idle GPU index" },
+          case_name: { type: "string" },
+          blend_path: { type: "string", description: "Path to `.blend` scene file" },
+          script_content: { type: "string", description: "Optional inline `bpy` script to construct/modify scene before rendering" },
+          samples: { type: "integer", description: "Cycles sample count (default 32)" },
+          tile_res: { type: "integer", description: "Per-tile resolution for 2x2 sheet (default 512)" },
+          render_hero: { type: "boolean", description: "Also render primary hero view (default true)" },
+          device: { type: "string", enum: ["OPTIX", "CUDA", "CPU"] },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.blenderRunner) {
+          return errResult("BlenderRunner is not configured in this runtime.");
+        }
+        try {
+          const run = await deps.blenderRunner.renderViews({
+            targetId: String(params.target_id ?? ""),
+            gpuId: typeof params.gpu_id === "number" ? params.gpu_id : undefined,
+            caseName: typeof params.case_name === "string" ? params.case_name : undefined,
+            blendPath: typeof params.blend_path === "string" ? params.blend_path : undefined,
+            scriptContent: typeof params.script_content === "string" ? params.script_content : undefined,
+            samples: typeof params.samples === "number" ? params.samples : undefined,
+            tileRes: typeof params.tile_res === "number" ? params.tile_res : undefined,
+            renderHero: typeof params.render_hero === "boolean" ? params.render_hero : true,
+            device: typeof params.device === "string" ? (params.device as BlenderDevicePreference) : undefined,
+          });
+          const b = run.blender;
+          const content: PiToolContentBlock[] = [
+            {
+              type: "text",
+              text: [
+                `Blender multi-view render ${run.runId} (${run.status}) on ${run.sshAlias} GPU ${run.gpuId}`,
+                b?.multiviewImagePath ? `2x2 Multiview: ${b.multiviewImagePath}` : "",
+                b?.primaryImagePath ? `Hero Cycles PNG: ${b.primaryImagePath}` : "",
+                run.error ? `Error: ${run.error}` : "",
+              ]
+                .filter(Boolean)
+                .join("\n"),
+            },
+          ];
+          for (const imgPath of [b?.multiviewImagePath, b?.primaryImagePath]) {
+            if (!imgPath) continue;
+            const img = deps.blenderRunner.readImageAsBase64(imgPath);
+            if (img) content.push({ type: "image", data: img.data, mimeType: img.mimeType });
+          }
+          if (deps.workbenchBus && run.status === "completed" && (b?.multiviewImagePath || b?.primaryImagePath)) {
+            deps.workbenchBus.emit({
+              action: "show_render",
+              runId: run.runId,
+              imagePath: b.multiviewImagePath || b.primaryImagePath,
+              label: `${run.caseName} (2×2 QA)`,
+            });
+          }
+          return { content, details: { run }, isError: run.status === "failed" };
+        } catch (err) {
+          return errResult(`blender_render_views failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    // 26. Export GLB or render NeDO rollout.npz via Blender Cycles OptiX (Phase-3 Issue 001)
+    pi.registerTool({
+      name: "blender_export_asset",
+      label: "Export GLB / Render NeDO in Blender",
+      description:
+        "Export a `.glb` asset from a `.blend`/`bpy` scene, OR convert a NeDO `rollout.npz` cloth trajectory (auto Y-up->Z-up) into a Cycles OptiX photorealistic render, 2x2 QA sheet, PBR `.glb`, and optional H.264 MP4.",
+      parameters: {
+        type: "object",
+        required: ["target_id"],
+        properties: {
+          target_id: { type: "string", description: "ComputeTarget id (e.g. 'media_5090_8')" },
+          gpu_id: { type: "integer" },
+          case_name: { type: "string" },
+          blend_path: { type: "string", description: "Optional `.blend` source" },
+          script_content: { type: "string", description: "Optional inline `bpy` script" },
+          rollout_npz_path: { type: "string", description: "Local or remote path to NeDO `rollout.npz`" },
+          source_run_id: { type: "string", description: "Existing NeDO run_id whose `rollout.npz` will be rendered" },
+          frame: { type: "integer", description: "Target frame index for NeDO rollout (-1 = final frame)" },
+          render_cycles: { type: "boolean", description: "Render Cycles OptiX still image (default true)" },
+          render_multiview: { type: "boolean", description: "Render 2x2 QA contact sheet (default true)" },
+          render_video: { type: "boolean", description: "Render full sequence MP4 via FFmpeg (default false)" },
+          export_glb: { type: "boolean", description: "Export glTF 2.0 `.glb` (default true)" },
+          samples: { type: "integer" },
+          resolution: { type: "array", items: { type: "integer" } },
+          device: { type: "string", enum: ["OPTIX", "CUDA", "CPU"] },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.blenderRunner) {
+          return errResult("BlenderRunner is not configured in this runtime.");
+        }
+        try {
+          let rolloutNpzPath = typeof params.rollout_npz_path === "string" ? params.rollout_npz_path : undefined;
+          const sourceRunId = typeof params.source_run_id === "string" ? params.source_run_id : undefined;
+          if (!rolloutNpzPath && sourceRunId) {
+            const srcRun = deps.runManager.getRun(sourceRunId);
+            if (srcRun) {
+              const art = srcRun.artifacts.find((a) => a.kind === "rollout_npz");
+              rolloutNpzPath = art?.localPath || join(srcRun.localRunDir, "rollout.npz");
+            }
+          }
+          const resArr = Array.isArray(params.resolution) && params.resolution.length >= 2
+            ? ([Number(params.resolution[0]), Number(params.resolution[1])] as [number, number])
+            : undefined;
+          const run = await deps.blenderRunner.exportAsset({
+            targetId: String(params.target_id ?? ""),
+            gpuId: typeof params.gpu_id === "number" ? params.gpu_id : undefined,
+            caseName: typeof params.case_name === "string" ? params.case_name : sourceRunId ? `nedo-${sourceRunId.slice(0, 18)}` : undefined,
+            blendPath: typeof params.blend_path === "string" ? params.blend_path : undefined,
+            scriptContent: typeof params.script_content === "string" ? params.script_content : undefined,
+            rolloutNpzPath,
+            sourceRunId,
+            frame: typeof params.frame === "number" ? params.frame : undefined,
+            renderCycles: typeof params.render_cycles === "boolean" ? params.render_cycles : true,
+            renderMultiview: typeof params.render_multiview === "boolean" ? params.render_multiview : true,
+            renderVideo: typeof params.render_video === "boolean" ? params.render_video : false,
+            exportGlb: typeof params.export_glb === "boolean" ? params.export_glb : true,
+            samples: typeof params.samples === "number" ? params.samples : undefined,
+            resolution: resArr,
+            device: typeof params.device === "string" ? (params.device as BlenderDevicePreference) : undefined,
+          });
+          const b = run.blender;
+          const content: PiToolContentBlock[] = [
+            {
+              type: "text",
+              text: [
+                `Blender asset export ${run.runId} (${run.status}) on ${run.sshAlias} GPU ${run.gpuId}`,
+                b?.glbPath ? `GLB: ${b.glbPath}` : "",
+                b?.primaryImagePath ? `Cycles PNG: ${b.primaryImagePath}` : "",
+                b?.multiviewImagePath ? `2x2 QA PNG: ${b.multiviewImagePath}` : "",
+                b?.mp4Path ? `Video MP4: ${b.mp4Path}` : "",
+                run.error ? `Error: ${run.error}` : "",
+              ]
+                .filter(Boolean)
+                .join("\n"),
+            },
+          ];
+          for (const imgPath of [b?.primaryImagePath, b?.multiviewImagePath]) {
+            if (!imgPath) continue;
+            const img = deps.blenderRunner.readImageAsBase64(imgPath);
+            if (img) content.push({ type: "image", data: img.data, mimeType: img.mimeType });
+          }
+          if (deps.workbenchBus && run.status === "completed") {
+            if (b?.glbPath) {
+              deps.workbenchBus.emit({
+                action: "load_scene",
+                runId: run.runId,
+                scenePath: b.glbPath,
+                label: run.caseName,
+              });
+            }
+            if (b?.primaryImagePath || b?.multiviewImagePath) {
+              deps.workbenchBus.emit({
+                action: "show_render",
+                runId: run.runId,
+                imagePath: b.primaryImagePath || b.multiviewImagePath,
+                label: run.caseName,
+              });
+            }
+          }
+          return { content, details: { run }, isError: run.status === "failed" };
+        } catch (err) {
+          return errResult(`blender_export_asset failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    // 27. Structured headless Blender scene QA & remote Blender env probe (Phase-3 Issue 001)
+    pi.registerTool({
+      name: "blender_scene_qa",
+      label: "Blender Scene QA & Probe",
+      description:
+        "Inspect a Blender scene (`.blend` or `bpy` script) for geometry/lighting/camera/bbox health, OR probe remote Blender 5.2 LTS Cycles OptiX readiness when neither blend_path nor script_content is provided.",
+      parameters: {
+        type: "object",
+        required: ["target_id"],
+        properties: {
+          target_id: { type: "string", description: "ComputeTarget id (e.g. 'media_5090_8')" },
+          gpu_id: { type: "integer" },
+          case_name: { type: "string" },
+          blend_path: { type: "string" },
+          script_content: { type: "string" },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.blenderRunner) {
+          return errResult("BlenderRunner is not configured in this runtime.");
+        }
+        try {
+          const targetId = String(params.target_id ?? "");
+          const gpuId = typeof params.gpu_id === "number" ? params.gpu_id : undefined;
+          if (!params.blend_path && !params.script_content) {
+            const target = requireTarget(deps.targetStore, targetId);
+            const env = await probeRemoteBlender(deps.transport, target, gpuId ?? target.defaultGpuId);
+            return okResult(
+              `Remote Blender probe on ${target.sshAlias}: ok=${env.ok}, version=${env.blenderVersion ?? "unknown"}, backends=[${env.cyclesBackends.join(", ")}], gpus=${env.gpus.length}${env.error ? `, error=${env.error}` : ""}`,
+              { env },
+            );
+          }
+          const run = await deps.blenderRunner.sceneQa({
+            targetId,
+            gpuId,
+            caseName: typeof params.case_name === "string" ? params.case_name : undefined,
+            blendPath: typeof params.blend_path === "string" ? params.blend_path : undefined,
+            scriptContent: typeof params.script_content === "string" ? params.script_content : undefined,
+          });
+          const qa = run.blender?.qa;
+          return okResult(
+            qa
+              ? `Scene QA ${run.runId}: ok=${qa.ok}, objects=${qa.objectCount} (meshes=${qa.meshCount}, lights=${qa.lightCount}, cameras=${qa.cameraCount}), warnings=${qa.warnings.length}, issues=${qa.issues.length}`
+              : `Scene QA ${run.runId}: status=${run.status}${run.error ? `, error=${run.error}` : ""}`,
+            { run, qa },
+          );
+        } catch (err) {
+          return errResult(`blender_scene_qa failed: ${err instanceof Error ? err.message : String(err)}`);
         }
       },
     });

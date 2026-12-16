@@ -1,6 +1,6 @@
 export type ReadinessStatus = "PASS" | "WARN" | "FAIL";
 export type DiagnosticSeverity = "ok" | "warn" | "critical";
-export type RunKind = "infer" | "render" | "train" | "prepare_data" | "calibrate";
+export type RunKind = "infer" | "render" | "train" | "prepare_data" | "calibrate" | "blender";
 export type RunStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "failed_validation";
 export type ApprovalStatus = "pending" | "approved" | "rejected" | "timed_out";
 
@@ -10,6 +10,7 @@ export interface RemoteEnvironmentSpec {
   condaBin?: string;
   condaEnv?: string;
   pythonBin?: string;
+  blenderBin?: string;
   repoDir?: string;
   role?: string;
 }
@@ -142,7 +143,22 @@ export interface NedoArtifactRecord {
   localPath?: string;
   sizeBytes?: number;
   cached: boolean;
-  kind: "config" | "metrics" | "result" | "rollout_npz" | "rollout_mp4" | "checkpoint" | "weights" | "log" | "other";
+  kind:
+    | "config"
+    | "metrics"
+    | "result"
+    | "rollout_npz"
+    | "rollout_mp4"
+    | "checkpoint"
+    | "weights"
+    | "log"
+    | "blender_render"
+    | "blender_multiview"
+    | "glb_asset"
+    | "qa_report"
+    | "blend_file"
+    | "bpy_script"
+    | "other";
 }
 
 export type CalibrationValidationMode = "full_sequence" | "holdout" | "cross_trajectory";
@@ -214,6 +230,44 @@ export interface CalibrationSummary {
   iterations: CalibrationIterationRecord[];
 }
 
+export interface BlenderQaSummary {
+  ok: boolean;
+  objectCount: number;
+  meshCount: number;
+  lightCount: number;
+  cameraCount: number;
+  renderEngine?: string;
+  device?: string;
+  bboxMin?: [number, number, number];
+  bboxMax?: [number, number, number];
+  warnings: string[];
+  issues: string[];
+  objects?: Array<{
+    name: string;
+    type: string;
+    vertices?: number;
+    faces?: number;
+    location?: [number, number, number];
+  }>;
+}
+
+export interface BlenderRunSummary {
+  action: "run_script" | "render_views" | "export_asset" | "scene_qa" | "render_nedo_rollout";
+  blenderVersion?: string;
+  renderEngine?: string;
+  device?: string;
+  samples?: number;
+  resolution?: [number, number];
+  qa?: BlenderQaSummary;
+  primaryImagePath?: string;
+  multiviewImagePath?: string;
+  glbPath?: string;
+  mp4Path?: string;
+  blendPath?: string;
+  scriptPath?: string;
+  sourceRunId?: string;
+}
+
 export interface NedoRunRecord {
   runId: string;
   kind: RunKind;
@@ -242,6 +296,7 @@ export interface NedoRunRecord {
   artifacts: NedoArtifactRecord[];
   diagnostics?: DiagnosticReport;
   calibration?: CalibrationSummary;
+  blender?: BlenderRunSummary;
 }
 
 export interface RegisteredWeight {
@@ -500,6 +555,10 @@ export type WorkbenchTabKey = "compute" | "calibrate" | "assets" | "runs" | "vie
 
 export type WorkbenchCommandAction =
   | "open_workbench"
+  | "show_studio"
+  | "load_scene"
+  | "focus_object"
+  | "show_render"
   | "show_calibration"
   | "show_run"
   | "show_viewer"
@@ -511,6 +570,15 @@ export type WorkbenchCommandAction =
   | "observations_updated"
   | "models_updated";
 
+export interface StudioSelectionChip {
+  id: string;
+  label: string;
+  kind: "object" | "box_select" | "render" | "rollout";
+  objectName?: string;
+  summary?: string;
+  contextPrompt?: string;
+}
+
 export interface WorkbenchCommandEvent {
   seq: number;
   timestamp: string;
@@ -520,6 +588,10 @@ export interface WorkbenchCommandEvent {
   assetId?: string;
   filePath?: string;
   fileName?: string;
+  scenePath?: string;
+  objectName?: string;
+  imagePath?: string;
+  label?: string;
   showVideo?: boolean;
   message?: string;
 }

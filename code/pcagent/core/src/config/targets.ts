@@ -116,6 +116,13 @@ export const DEFAULT_COMPUTE_TARGETS: readonly ComputeTarget[] = [
         repoDir: "/data/home/bzzhang/PCAgent/PhysTwin",
         role: "RGB-D segmentation, 3D point tracking & inverse prior extraction",
       },
+      blender: {
+        key: "blender",
+        label: "Blender 5.2 LTS Headless Cycles (OptiX)",
+        blenderBin: "/data/home/bzzhang/PCAgent/blender-5.2/blender",
+        repoDir: "/data/home/bzzhang/PCAgent/blender-5.2",
+        role: "Headless bpy modeling, Cycles OptiX rendering, GLB export & visual QA",
+      },
     },
     defaultGpuId: 0,
     gpuCountHint: 8,
