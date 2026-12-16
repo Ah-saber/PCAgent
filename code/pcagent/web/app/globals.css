@@ -3391,3 +3391,13 @@ span.token.table {
   --tool-bg: #181a22;
   --bg-subtle: rgba(255, 255, 255, 0.04);
 }
+
+/* Keep narrow left Agent column controls cleanly wrapped and reachable without right-edge clipping */
+[data-pcagent-studio="true"] .chat-input-controls {
+  flex-wrap: wrap !important;
+  row-gap: 4px;
+}
+
+[data-pcagent-studio="true"] .studio-chat-topbar > div::-webkit-scrollbar {
+  display: none;
+}

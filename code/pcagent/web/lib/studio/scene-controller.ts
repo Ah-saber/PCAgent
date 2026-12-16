@@ -338,6 +338,8 @@ export class StudioSceneController {
   private resizeObserver: ResizeObserver | null = null;
 
   private latestState: StudioSceneSyncState | null = null;
+  private isSyncing = false;
+  private pendingSyncState: StudioSceneSyncState | null = null;
   private rafId = 0;
   private lastTickMs = 0;
   private rolloutAccumMs = 0;
@@ -597,6 +599,26 @@ export class StudioSceneController {
 
   public syncFromState(state: StudioSceneSyncState): void {
     if (this.disposed) return;
+    if (this.isSyncing) {
+      this.pendingSyncState = state;
+      return;
+    }
+    this.isSyncing = true;
+    try {
+      let current: StudioSceneSyncState | null = state;
+      while (current && !this.disposed) {
+        this.pendingSyncState = null;
+        this.applySyncState(current);
+        current = this.pendingSyncState;
+      }
+    } finally {
+      this.isSyncing = false;
+      this.pendingSyncState = null;
+    }
+  }
+
+  private applySyncState(state: StudioSceneSyncState): void {
+    if (this.disposed) return;
     this.latestState = state;
 
     // Background & grid
@@ -716,7 +738,11 @@ export class StudioSceneController {
       mesh.userData.nodeId = node.id;
 
       const stats = computeObjectMeshStats(mesh);
-      this.callbacks.onMeshStats?.(node.id, stats);
+      queueMicrotask(() => {
+        if (!this.disposed) {
+          this.callbacks.onMeshStats?.(node.id, stats);
+        }
+      });
 
       return {
         nodeId: node.id,

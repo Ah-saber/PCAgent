@@ -430,7 +430,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
   }, [onSendToAgent, selectedNode, viewportActions]);
 
   return (
-    <aside className="flex h-full w-[292px] shrink-0 flex-col border-l border-white/[0.08] bg-[#121318] text-[12px] text-zinc-200 select-none">
+    <aside className="flex h-full w-full min-w-0 flex-col overflow-x-hidden bg-[#121318] text-[12px] text-zinc-200 select-none">
       {/* Empty selection -> Scene Settings */}
       {!selectedNode ? (
         <div className="flex-1 overflow-y-auto">

@@ -678,6 +678,14 @@ export const useStudioStore = create<StudioStoreState>((set, get) => {
     },
 
     updateNodeMeshStats: (id, stats) => {
+      const existing = get().nodes.find((n) => n.id === id);
+      if (
+        !existing ||
+        (existing.meshStats?.vertices === stats.vertices &&
+          existing.meshStats?.faces === stats.faces)
+      ) {
+        return;
+      }
       set((s) => ({
         nodes: s.nodes.map((n) => (n.id === id ? { ...n, meshStats: stats } : n)),
       }));

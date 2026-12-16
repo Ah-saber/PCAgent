@@ -369,9 +369,9 @@ export function SplineStudioShell({
                   </div>
                 )}
 
-                {/* Transient Status Toast */}
+                {/* Transient Status Toast (placed below floating toolbar so it never occludes tool buttons) */}
                 {statusBanner && (
-                  <div className="pointer-events-auto absolute right-3 top-3 z-30 flex max-w-sm items-center gap-2 rounded-lg border border-[#4f8cff]/35 bg-[#161822]/95 px-3 py-1.5 text-[11.5px] text-zinc-100 shadow-xl backdrop-blur-md">
+                  <div className="pointer-events-auto absolute right-3 top-14 z-30 flex max-w-xs items-center gap-2 rounded-lg border border-[#4f8cff]/35 bg-[#161822]/95 px-3 py-1.5 text-[11.5px] text-zinc-100 shadow-xl backdrop-blur-md">
                     <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#4f8cff]" />
                     <span className="truncate">{statusBanner}</span>
                     <button

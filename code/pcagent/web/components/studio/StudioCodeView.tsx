@@ -549,30 +549,30 @@ export function StudioCodeView({ onSendToAgent }: StudioCodeViewProps) {
       {/* Editor column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Action Bar */}
-        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#14151a] px-3 select-none">
+        <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-white/[0.08] bg-[#14151a] px-3 py-1.5 select-none">
           <div className="flex min-w-0 items-center gap-2">
             <FileCode className="h-4 w-4 shrink-0 text-[#7cb0ff]" strokeWidth={1.6} />
             <span className="truncate font-mono text-[12px] font-medium text-zinc-100">
               {code.filePath || code.fileName}
             </span>
-            <span className="rounded border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] uppercase text-zinc-400">
+            <span className="shrink-0 rounded border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] uppercase text-zinc-400">
               {code.language}
             </span>
             {readOnly ? (
-              <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+              <span className="shrink-0 rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
                 只读
               </span>
             ) : code.dirty ? (
-              <span className="h-2 w-2 rounded-full bg-[#4f8cff]" title="有未保存更改" />
+              <span className="h-2 w-2 shrink-0 rounded-full bg-[#4f8cff]" title="有未保存更改" />
             ) : null}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <select
               value={selectedTargetId}
               onChange={(e) => setSelectedTargetId(e.target.value)}
               title="选择执行 Blender 的 RTX 5090 节点"
-              className="h-7 rounded-md border border-white/[0.08] bg-[#181920] px-2 font-mono text-[11px] text-zinc-200 outline-none focus:border-[#4f8cff]/60"
+              className="h-7 shrink-0 rounded-md border border-white/[0.08] bg-[#181920] px-2 font-mono text-[11px] text-zinc-200 outline-none focus:border-[#4f8cff]/60"
             >
               {targets.length === 0 ? (
                 <option value="media_5090_8">media_5090_8</option>
@@ -590,19 +590,19 @@ export function StudioCodeView({ onSendToAgent }: StudioCodeViewProps) {
               disabled={saving || readOnly}
               onClick={() => void handleSave()}
               title="保存脚本到 pcagent_workspace/scripts/ (Ctrl+S)"
-              className="flex h-7 items-center gap-1 rounded-md border border-white/[0.08] bg-[#191b22] px-2.5 text-[11.5px] text-zinc-200 transition-colors hover:border-white/[0.16] hover:bg-[#232530] disabled:pointer-events-none disabled:opacity-40"
+              className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-white/[0.08] bg-[#191b22] px-2 text-[11.5px] text-zinc-200 transition-colors hover:border-white/[0.16] hover:bg-[#232530] disabled:pointer-events-none disabled:opacity-40"
             >
-              <Save className="h-3.5 w-3.5" strokeWidth={1.6} />
-              <span>{saving ? "保存中..." : "保存脚本"}</span>
+              <Save className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>{saving ? "保存中..." : "保存"}</span>
             </button>
 
             <button
               type="button"
               onClick={() => handleAskAgentReview(false)}
-              className="flex h-7 items-center gap-1 rounded-md border border-white/[0.08] bg-[#191b22] px-2.5 text-[11.5px] text-zinc-200 transition-colors hover:border-[#4f8cff]/40 hover:text-[#8abaff]"
+              className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-white/[0.08] bg-[#191b22] px-2 text-[11.5px] text-zinc-200 transition-colors hover:border-[#4f8cff]/40 hover:text-[#8abaff]"
             >
-              <Sparkles className="h-3.5 w-3.5 text-[#7cb0ff]" strokeWidth={1.6} />
-              <span>让 Agent 审阅/修改脚本</span>
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#7cb0ff]" strokeWidth={1.6} />
+              <span>Agent 审阅</span>
             </button>
 
             <button
@@ -614,11 +614,11 @@ export function StudioCodeView({ onSendToAgent }: StudioCodeViewProps) {
                   ? "仅 Python (.py) bpy 脚本可直接提交给 Blender 执行"
                   : "在远程 RTX 5090 上无头运行此 bpy 脚本并渲染"
               }
-              className="flex h-7 items-center gap-1.5 rounded-md border border-[#4f8cff]/55 bg-[#4f8cff]/22 px-3 text-[11.5px] font-medium text-[#9cc2ff] transition-colors hover:bg-[#4f8cff]/35 hover:text-white disabled:pointer-events-none disabled:opacity-40"
+              className="flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#4f8cff]/55 bg-[#4f8cff]/22 px-2.5 text-[11.5px] font-medium text-[#9cc2ff] transition-colors hover:bg-[#4f8cff]/35 hover:text-white disabled:pointer-events-none disabled:opacity-40"
             >
-              <Play className={`h-3.5 w-3.5 ${running ? "animate-pulse" : ""}`} strokeWidth={1.7} />
+              <Play className={`h-3.5 w-3.5 shrink-0 ${running ? "animate-pulse" : ""}`} strokeWidth={1.7} />
               <span>
-                {running ? "RTX 5090 执行中..." : "在 RTX 5090 Blender 无头执行并渲染"}
+                {running ? "执行中..." : "RTX 5090 运行渲染"}
               </span>
             </button>
           </div>

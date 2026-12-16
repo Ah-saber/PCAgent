@@ -2674,8 +2674,9 @@ export function AppShell() {
       const chatColumnSlot = (
       <div inert={studioLayout === "classic" && rightPanelFullWidth} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, height: "100%" }}>
         {/* Top bar with sidebar toggle */}
-        <div ref={topBarRef} style={{ flexShrink: 0, background: "var(--bg-panel)" }}>
-        <div style={{ display: "flex", alignItems: "center", position: "relative", borderBottom: "1px solid var(--border)", height: "calc(var(--top-bar-height) + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)" }}>
+        <div ref={topBarRef} className="studio-chat-topbar" style={{ flexShrink: 0, background: "var(--bg-panel)" }}>
+        <div style={{ display: "flex", alignItems: "center", position: "relative", borderBottom: "1px solid var(--border)", height: "calc(var(--top-bar-height) + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)", overflowX: studioLayout === "studio" && !isMobile ? "auto" : "visible", scrollbarWidth: "none" }}>
+          {(studioLayout !== "studio" || isMobile) && (
           <button
             onClick={handleSidebarToggle}
              title={sidebarOpen ? translate("sidebar.hide") : translate("sidebar.show")}
@@ -2699,6 +2700,7 @@ export function AppShell() {
               </svg>
             )}
           </button>
+          )}
           {isMobile && (
             <div
               ref={mobileToolbarRef}
@@ -2787,7 +2789,7 @@ export function AppShell() {
               {renderSessionStatsButton(false)}
             </>
           )}
-          {!isMobile && renderMainFileToggle(false)}
+          {!isMobile && studioLayout !== "studio" && renderMainFileToggle(false)}
           {isMobile && sessionHasBranches && (
             <BranchNavigator
               tree={branchTree}
