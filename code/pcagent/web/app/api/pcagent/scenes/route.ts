@@ -70,6 +70,10 @@ export interface WorkspaceGlbAsset {
   sizeBytes: number;
   updatedAt: string;
   runId?: string;
+  caseName?: string;
+  sourceRunId?: string;
+  runStatus?: NedoRunRecord["status"];
+  previewUrl?: string;
 }
 
 export interface WorkspaceCodeFile {
@@ -345,7 +349,13 @@ export async function GET(request: Request) {
 
   const glbAssets: WorkspaceGlbAsset[] = rawGlbFiles.map((f) => {
     const runId = extractRunIdFromRelPath(f.relativePath);
+    const run = runId ? runMap.get(runId) : undefined;
+    const preview = run?.blender?.primaryImagePath;
     return {
+      caseName: run?.caseName,
+      runStatus: run?.status,
+      sourceRunId: run?.blender?.sourceRunId,
+      previewUrl: preview ? buildSceneUrl(toPosix(relative(rootReal, preview))) : undefined,
       id: `glb_${f.relativePath.replace(/[^a-zA-Z0-9_-]/g, "_")}`,
       name: f.name,
       filePath: f.fullPath,

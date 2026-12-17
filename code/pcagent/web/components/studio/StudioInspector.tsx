@@ -1,5 +1,6 @@
 "use client";
 
+import { selectionChip } from "@/lib/studio/selection-context";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Collapsible from "@radix-ui/react-collapsible";
 import * as Popover from "@radix-ui/react-popover";
@@ -82,7 +83,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
   const wireframeAll = useStudioStore((s) => s.wireframeAll);
   const sceneName = useStudioStore((s) => s.sceneName);
   const versionLabel = useStudioStore((s) => s.versionLabel);
-  const timeline = useStudioStore((s) => s.timeline);
+  const activeRunId = useStudioStore((s) => s.timeline.activeRunId);
   const code = useStudioStore((s) => s.code);
   const viewportActions = useStudioStore((s) => s.viewportActions);
 
@@ -224,7 +225,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
-        throw new Error(data.error || "安装 Blenderwright MCP 预设失败");
+        throw new Error(data.error || "写入本地 MCP 配置失败");
       }
       setHasBlenderwright(true);
       setStatusBanner("已将 Blenderwright MCP 预设写入 .pi/mcp.json");
@@ -325,16 +326,17 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
 
   const handleTriggerCycles = useCallback(
     async (viaAgent: boolean) => {
+      const { frame } = useStudioStore.getState().timeline;
       const targetRunId =
         (selectedNode?.kind === "nedo_rollout" ? selectedNode.runId : null) ??
-        timeline.activeRunId;
+        activeRunId;
 
       if (viaAgent) {
         const snapshot = viewportActions
           ? await viewportActions.captureViewportPng("inspector_cycles_ref")
           : null;
         const prompt = targetRunId
-          ? `请在算力节点 \`${selectedTargetId}\` 上使用 Blender Cycles（${samples} samples）渲染 NeDO 仿真 \`${targetRunId}\`（第 ${timeline.frame} 帧），并生成 2×2 多视角 QA 图。`
+          ? `请在算力节点 \`${selectedTargetId}\` 上使用 Blender Cycles（${samples} samples）渲染 NeDO 仿真 \`${targetRunId}\`（第 ${frame} 帧），并生成 2×2 多视角 QA 图。`
           : `请在算力节点 \`${selectedTargetId}\` 上使用 Blender Cycles（${samples} samples）渲染当前场景${selectedNode ? `（重点表现 ${selectedNode.name}）` : ""}并输出主图与 QA 多视角图。`;
         onSendToAgent({
           prompt,
@@ -362,7 +364,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
               action: "render_nedo_rollout",
               targetId: selectedTargetId,
               sourceRunId: targetRunId,
-              frame: timeline.frame,
+              frame,
               samples,
               resolution: [1280, 720] as [number, number],
             }
@@ -400,8 +402,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
       selectedNode,
       selectedTargetId,
       setStatusBanner,
-      timeline.activeRunId,
-      timeline.frame,
+      activeRunId,
       viewportActions,
     ],
   );
@@ -411,20 +412,10 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
     const snapshot = viewportActions
       ? await viewportActions.captureViewportPng(`inspect_${selectedNode.name}`)
       : null;
-    const summary = `pos=[${selectedNode.position.map((v) => v.toFixed(2)).join(", ")}], rot=[${selectedNode.rotation.map((v) => v.toFixed(1)).join(", ")}]°, scale=[${selectedNode.scale.map((v) => v.toFixed(2)).join(", ")}]`;
     onSendToAgent({
-      prompt: `请针对当前选中的对象 \`${selectedNode.name}\`（${selectedNode.kind}，${summary}）进行修改：`,
+      prompt: "",
       images: snapshot ? [snapshot] : undefined,
-      chips: [
-        {
-          id: `inspect_${selectedNode.id}_${Date.now()}`,
-          label: selectedNode.name,
-          kind: selectedNode.kind === "nedo_rollout" ? "rollout" : "object",
-          objectName: selectedNode.name,
-          summary,
-          contextPrompt: `Selected node ${selectedNode.name} (${selectedNode.kind}): ${summary}`,
-        },
-      ],
+      chips: [selectionChip(selectedNode)],
       mode: "draft",
     });
   }, [onSendToAgent, selectedNode, viewportActions]);
@@ -465,10 +456,10 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
             </div>
           </InspectorSection>
 
-          <InspectorSection title="Blender 算力与 MCP" defaultOpen>
+          <InspectorSection title="本地 Blender 与远端算力" defaultOpen>
             <div className="space-y-2.5">
               <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">活动 Blender 目标节点</label>
+                <label className="mb-1 block text-[11px] text-zinc-400">远端渲染节点</label>
                 <select
                   value={selectedTargetId}
                   onChange={(e) => setSelectedTargetId(e.target.value)}
@@ -479,7 +470,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
                   ) : (
                     targets.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.id} · {t.blenderConfigured ? "Blender ✓" : "默认路径"}
+                        {t.id} · {t.blenderConfigured ? "已配路径" : "默认路径"}
                       </option>
                     ))
                   )}
@@ -487,7 +478,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
               </div>
 
               <div className="flex items-center justify-between rounded-md border border-white/[0.06] bg-[#16171e] px-2.5 py-1.5 text-[11px]">
-                <span className="text-zinc-400">Blenderwright MCP</span>
+                <span className="text-zinc-400">本地 Blender MCP</span>
                 <span
                   className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
                     hasBlenderwright
@@ -495,7 +486,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
                       : "border-amber-500/30 bg-amber-500/15 text-amber-300"
                   }`}
                 >
-                  {hasBlenderwright ? "已配置" : "未安装"}
+                  {hasBlenderwright ? "已配置 · 待验证" : "未配置"}
                 </span>
               </div>
 
@@ -515,7 +506,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
                     {installingMcp
                       ? "写入中..."
                       : hasBlenderwright
-                        ? "重新同步 Blenderwright MCP 预设"
+                        ? "更新本地 MCP 配置"
                         : "安装 Blenderwright MCP 预设"}
                   </span>
                 </button>
@@ -534,6 +525,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
           </InspectorSection>
 
           <CyclesRenderCard
+            renderSource={activeRunId ? "运行当前仿真帧，视口编辑不会同步。" : `运行 Code 中的 ${code.fileName}，视口编辑不会同步。`}
             targets={targets}
             selectedTargetId={selectedTargetId}
             onTargetChange={setSelectedTargetId}
@@ -608,7 +600,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
               <button
                 type="button"
                 onClick={() => void handleSendSelectedToAgent()}
-                className="flex h-6 flex-1 items-center justify-center gap-1 rounded border border-[#4f8cff]/40 bg-[#4f8cff]/15 text-[11px] font-medium text-[#8abaff] hover:bg-[#4f8cff]/25 hover:text-white"
+                className="flex h-6 flex-auto whitespace-nowrap items-center justify-center gap-1 rounded border border-[#4f8cff]/40 bg-[#4f8cff]/15 text-[11px] font-medium text-[#8abaff] hover:bg-[#4f8cff]/25 hover:text-white"
               >
                 <Send className="h-3 w-3" strokeWidth={1.6} />
                 <span>发给 Agent</span>
@@ -693,6 +685,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
 
           {/* Material (PBR) Section */}
           {(selectedNode.kind === "primitive" ||
+            (selectedNode.kind === "glb" && selectedNode.material) ||
             selectedNode.kind === "mesh" ||
             selectedNode.kind === "nedo_rollout") && (
             <InspectorSection title="Material 材质 (PBR)" defaultOpen>
@@ -766,6 +759,46 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
                   onStart={() => pushUndoSnapshot("Edit light intensity")}
                   onChange={(intensity) => updateNodeLight(selectedNode.id, { intensity }, false)}
                 />
+                <SliderFieldRow
+                  label="Size"
+                  value={selectedNode.light.size ?? 0.11}
+                  min={0.04}
+                  max={0.8}
+                  step={0.01}
+                  onStart={() => pushUndoSnapshot("Edit light size")}
+                  onChange={(size) => updateNodeLight(selectedNode.id, { size }, false)}
+                />
+                <p className="text-[10px] leading-snug text-zinc-500">
+                  Size 缩放光源球图标（米），仅编辑器显示，不影响导出；要照亮更大范围请调 Intensity / Range。
+                </p>
+                {selectedNode.light.lightType !== "directional" ? (
+                  <>
+                    <SliderFieldRow
+                      label="Range"
+                      value={
+                        selectedNode.light.distance ??
+                        (selectedNode.light.lightType === "spot" ? 30 : 24)
+                      }
+                      min={1}
+                      max={60}
+                      step={0.5}
+                      onStart={() => pushUndoSnapshot("Edit light range")}
+                      onChange={(distance) => updateNodeLight(selectedNode.id, { distance }, false)}
+                    />
+                    <SliderFieldRow
+                      label="Decay"
+                      value={
+                        selectedNode.light.decay ??
+                        (selectedNode.light.lightType === "spot" ? 1.4 : 1.5)
+                      }
+                      min={0.5}
+                      max={3}
+                      step={0.05}
+                      onStart={() => pushUndoSnapshot("Edit light decay")}
+                      onChange={(decay) => updateNodeLight(selectedNode.id, { decay }, false)}
+                    />
+                  </>
+                ) : null}
               </div>
             </InspectorSection>
           ) : null}
@@ -905,6 +938,7 @@ export function StudioInspector({ onSendToAgent }: StudioInspectorProps) {
 
           {/* Blender Cycles Quick Card */}
           <CyclesRenderCard
+            renderSource={activeRunId ? "运行当前仿真帧，视口编辑不会同步。" : `运行 Code 中的 ${code.fileName}，视口编辑不会同步。`}
             targets={targets}
             selectedTargetId={selectedTargetId}
             onTargetChange={setSelectedTargetId}
@@ -1095,6 +1129,7 @@ function ToggleRow({
 }
 
 function CyclesRenderCard({
+  renderSource,
   targets,
   selectedTargetId,
   onTargetChange,
@@ -1110,11 +1145,15 @@ function CyclesRenderCard({
   samples: number;
   onSamplesChange: (s: number) => void;
   rendering: boolean;
+  renderSource: string;
   onRenderDirect: () => void;
   onRenderViaAgent: () => void;
 }) {
   return (
-    <InspectorSection title="Blender Cycles 快速渲染" defaultOpen>
+    <InspectorSection title="远端 Cycles 渲染">
+      <p className="mb-2 text-xs leading-5 text-zinc-400">
+        {renderSource}
+      </p>
       <div className="space-y-2.5 rounded-lg border border-white/[0.06] bg-[#16171e] p-2.5">
         <div>
           <label className="mb-1 block text-[10.5px] text-zinc-500">目标节点 (RTX 5090)</label>
@@ -1163,7 +1202,7 @@ function CyclesRenderCard({
             className="flex h-7 items-center justify-center gap-1 rounded-md border border-[#4f8cff]/45 bg-[#4f8cff]/18 px-2 text-[11px] font-medium text-[#8abaff] transition-colors hover:bg-[#4f8cff]/28 hover:text-white disabled:opacity-50"
           >
             <Camera className="h-3.5 w-3.5" strokeWidth={1.6} />
-            <span>{rendering ? "提交中..." : "无头渲染"}</span>
+            <span>{rendering ? "执行中…" : "远端运行"}</span>
           </button>
           <button
             type="button"

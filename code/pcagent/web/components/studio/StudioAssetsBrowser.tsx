@@ -1,5 +1,7 @@
 "use client";
 
+import { selectionChip } from "@/lib/studio/selection-context";
+import type { WorkspaceGlbAsset } from "@/app/api/pcagent/scenes/route";
 import { useCallback, useEffect, useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
@@ -12,6 +14,7 @@ import {
   Images,
   Maximize2,
   Play,
+  Plus,
   RefreshCw,
   Send,
   SlidersHorizontal,
@@ -33,17 +36,6 @@ import type {
 
 export interface StudioAssetsBrowserProps {
   onSendToAgent: (payload: StudioSelectionPayload) => void;
-}
-
-interface WorkspaceGlbAsset {
-  id: string;
-  name: string;
-  filePath: string;
-  relativePath: string;
-  url: string;
-  sizeBytes: number;
-  updatedAt: string;
-  runId?: string;
 }
 
 function formatBytes(bytes: number): string {
@@ -148,29 +140,39 @@ export function StudioAssetsBrowser({ onSendToAgent }: StudioAssetsBrowserProps)
   }, [refreshAll]);
 
   const handleLoadGlb = useCallback(
-    (asset: WorkspaceGlbAsset) => {
-      addGlbNode({
-        name: asset.name,
+    (asset: WorkspaceGlbAsset, isolate = true) => {
+      const node = addGlbNode({
+        isolate,
+        name: asset.caseName || asset.name,
+        sourceRunId: asset.sourceRunId,
         sourceUrl: asset.url,
         sourcePath: asset.filePath,
-        replaceStarter: false,
+        replaceStarter: true,
       });
-      if (mode === "code") setMode("edit");
-      setStatusBanner(`已载入 3D 资产：${asset.name}`);
+      if (mode !== "edit") setMode("edit");
+      if (node.meshStats) setStatusBanner(`已选中 ${node.name}`);
     },
     [addGlbNode, mode, setMode, setStatusBanner],
   );
 
   const handleSendGlbToAgent = useCallback(
     (asset: WorkspaceGlbAsset) => {
+      const state = useStudioStore.getState();
+      const visible = state.nodes.find((n) => n.visible && n.kind === "glb" && n.sourcePath === asset.filePath);
+      if (visible) {
+        state.setMode("edit");
+        state.selectNodes([visible.id]);
+        onSendToAgent({ prompt: "", chips: [selectionChip(visible)], mode: "draft" });
+        return;
+      }
       onSendToAgent({
         prompt: `请检查或优化工作区 3D 资产 \`${asset.relativePath}\`（${formatBytes(asset.sizeBytes)}）：`,
         chips: [
           {
             id: `glb_${asset.id}`,
-            label: asset.name,
+            label: asset.caseName || asset.name,
             kind: "object",
-            objectName: asset.name,
+            objectName: asset.caseName || asset.name,
             summary: `${asset.relativePath} · ${formatBytes(asset.sizeBytes)}`,
             contextPrompt: `3D 资产路径: ${asset.filePath} (relative: ${asset.relativePath})`,
           },
@@ -216,6 +218,7 @@ export function StudioAssetsBrowser({ onSendToAgent }: StudioAssetsBrowserProps)
         name: run.caseName || `NeDO_${run.runId.slice(0, 18)}`,
         modelId: run.modelId,
         replaceStarter: true,
+        isolate: true,
       });
       if (mode === "code") setMode("edit");
       setStatusBanner(`已在 3D 舞台载入 NeDO 仿真：${run.caseName}`);
@@ -311,13 +314,17 @@ export function StudioAssetsBrowser({ onSendToAgent }: StudioAssetsBrowserProps)
                   className="rounded-lg border border-white/[0.08] bg-[#17181f] p-2 transition-colors hover:border-white/[0.15]"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
+                    {asset.previewUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img className="h-12 w-16 rounded-md object-cover" alt="" loading="lazy" src={asset.previewUrl} />
+                    ) : <FileBox size={18} className="text-zinc-400" />}
+                    <div className="min-w-0 flex-1" title={asset.filePath}>
                       <div className="flex items-center gap-1.5">
-                        <FileBox className="h-3.5 w-3.5 shrink-0 text-sky-400" strokeWidth={1.6} />
-                        <span className="truncate font-medium text-zinc-100">{asset.name}</span>
+                        <span className="truncate font-medium text-zinc-100">{asset.caseName || asset.name}</span>
                       </div>
                       <div className="mt-0.5 truncate font-mono text-[10.5px] text-zinc-500">
-                        {asset.relativePath}
+                        {asset.runId ? new Date(asset.updatedAt).toLocaleString("zh-CN", { hour12: false }) : asset.relativePath}
+                        {asset.runStatus && asset.runStatus !== "completed" && <span className="ml-1 text-amber-300">{asset.runStatus === "failed" ? "任务失败" : asset.runStatus}</span>}
                       </div>
                     </div>
                     <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-zinc-400">
@@ -328,11 +335,20 @@ export function StudioAssetsBrowser({ onSendToAgent }: StudioAssetsBrowserProps)
                   <div className="mt-2 flex items-center gap-1.5">
                     <button
                       type="button"
+                      title="单独打开，暂时隐藏其他未锁定的模型和轨迹"
                       onClick={() => handleLoadGlb(asset)}
                       className="flex h-6 flex-1 items-center justify-center gap-1 rounded-md border border-[#4f8cff]/40 bg-[#4f8cff]/15 px-2 text-[11px] font-medium text-[#8abaff] transition-colors hover:bg-[#4f8cff]/25 hover:text-white"
                     >
                       <ExternalLink className="h-3 w-3" strokeWidth={1.6} />
-                      <span>载入视口</span>
+                      <span>打开</span>
+                    </button>
+                    <button
+                      type="button"
+                      title="加入场景，保留其他可见模型"
+                      onClick={() => handleLoadGlb(asset, false)}
+                      className="flex h-6 items-center gap-1 rounded-md border border-white/10 px-2 text-[11px] hover:bg-white/10"
+                    >
+                      <Plus size={13} /> 加入场景
                     </button>
                     <button
                       type="button"

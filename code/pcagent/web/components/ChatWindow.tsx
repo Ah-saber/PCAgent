@@ -3,6 +3,8 @@ import type { Translate } from "@/lib/i18n/types";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { isHiddenRelation, SIDE_BOUNDARY_MESSAGE_TYPE } from "@/lib/session-family";
 import Image from "next/image";
+import { BoxSelect, FolderOpen, Sparkles } from "lucide-react";
+import { useStudioStore } from "@/lib/studio/studio-store";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   AgentMessage,
@@ -114,6 +116,7 @@ interface Props {
   /** `/side`: a side chat was forked from this session; open its tab. */
   onSideSession?: (session: SessionInfo, prompt: string | null) => void;
   modelsRefreshKey?: number;
+  studioEnabled?: boolean;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
   /**
    * The main chat's side of the page's toolbar (branches, system prompt and tools, session info
@@ -304,7 +307,28 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, durationMs, cost, ca
 /** Whether this page has already put the caret in the main composer once (#1973). */
 let composerFocusedOnPageLoad = false;
 
-export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, newSessionContextBar, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, panel = false, onSideSession, modelsRefreshKey, chatInputRef, onToolbarFeed, onLongLivedUiFeed, onSessionStatsPanelOpen, onOpenSettings, onOpenFile, onFilesUploaded, onOpenSubagent, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, holdAudio }: Props) {
+function StudioWelcome() {
+  const setMode = useStudioStore((s) => s.setMode);
+  const setTool = useStudioStore((s) => s.setTool);
+  const setLeftTab = useStudioStore((s) => s.setLeftTab);
+  return (
+    <div className="studio-welcome">
+      <div>
+        <Sparkles size={21} strokeWidth={1.6} aria-hidden />
+        <h2>想怎么调整场景？</h2>
+        <p>选中对象，告诉 Agent 你想改的颜色、材质或位置。按 Ctrl + Z 撤销。</p>
+        <button type="button" onClick={() => { setMode("edit"); setTool("box_select"); }}>
+          <BoxSelect size={15} /> 框选区域提问 <kbd>B</kbd>
+        </button>
+        <button type="button" onClick={() => setLeftTab("assets")}>
+          <FolderOpen size={15} /> 浏览工作区资产
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, newSessionContextBar, initialNewSessionChoices, onNewSessionChoicesChange, onAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, panel = false, onSideSession, modelsRefreshKey, chatInputRef, studioEnabled, onToolbarFeed, onLongLivedUiFeed, onSessionStatsPanelOpen, onOpenSettings, onOpenFile, onFilesUploaded, onOpenSubagent, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, holdAudio }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const completionNotificationsEnabled = !isHiddenRelation(session?.relation);
@@ -1001,6 +1025,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
 
   const chatInputElement = (
     <ChatInput
+      studioEnabled={studioEnabled}
       ref={chatInputRef}
       onSend={handleSend}
       onAbort={handleAbort}
@@ -1118,6 +1143,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       )}
 
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {studioEnabled && isEmptyNew && <StudioWelcome />}
         {/* Inside the transcript's box, not the whole column: the shelf ends
             above the composer and scrolls there instead of covering it (#1780). */}
         <div
@@ -1524,7 +1550,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         {isEmptyNew && (
           <div className="new-session-hero" style={{ paddingLeft: 16, paddingRight: isMobile ? 16 : 52 }}>
             <div className="new-session-hero-inner" style={{ maxWidth: "var(--chat-content-max-width, 820px)" }}>
-              <div className="new-session-brand">
+              {!studioEnabled && <div className="new-session-brand">
                 <Image src="/icons/pcagent-logo.svg" width={40} height={40} alt="PCAgent" priority className="new-session-logo" />
                 <div className="new-session-brand-text">
                   <span className="new-session-brand-name">PCAgent</span>
@@ -1535,7 +1561,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     <span className="new-session-meta-pi">NeDO Harness</span>
                   </span>
                 </div>
-              </div>
+              </div>}
               {newSessionContextBar}
             </div>
           </div>
@@ -1549,7 +1575,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
           commandsDisabled={sessionBusy}
         />
       </div>
-      {isEmptyNew && <div className="min-h-0 flex-1" />}
+      {isEmptyNew && !studioEnabled && <div className="min-h-0 flex-1" />}
       {forkPickerOpen && (
         <DirectoryPicker
           busy={forkPickerBusy}

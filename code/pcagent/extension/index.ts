@@ -30,6 +30,7 @@ import {
   type PhysicalParameterEntry,
   type PhysicalTaskType,
   type RemoteTransport,
+  type StudioObjectEdit,
   type WorkbenchCommandAction,
   type WorkbenchTabKey,
   type WorkspaceAssetCategory,
@@ -577,6 +578,53 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
           );
         } catch (err) {
           return errResult(`pcagent_register_asset failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+    });
+
+    const unitInterval = { type: "number", minimum: 0, maximum: 1 };
+    const vector = { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 };
+    pi.registerTool({
+      name: "pcagent_edit_scene",
+      label: "修改当前 3D 场景",
+      description:
+        "Apply requested visual changes directly to selected objects in the live Studio viewport. " +
+        "Use the target references from the latest 3D selection. Send all edits in one undoable batch. " +
+        "For questions only, answer without editing. Changes apply to whole objects, not individual vertices. " +
+        "Does not execute code, edit physics, change files or submit runs. Wait for viewport confirmation.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        required: ["edits"],
+        properties: {
+          edits: {
+            type: "array", minItems: 1, maxItems: 64,
+            items: {
+              type: "object", required: ["target"], additionalProperties: false,
+              properties: {
+                target: { type: "string", description: "Exact target from the current selection" },
+                name: { type: "string", minLength: 1, maxLength: 80 },
+                color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$", description: "Surface or light color" },
+                roughness: unitInterval, metalness: unitInterval, opacity: unitInterval,
+                intensity: { type: "number", minimum: 0, description: "Lights only" },
+                position: { ...vector, description: "Absolute XYZ in metres, Y up" },
+                rotation: { ...vector, description: "Absolute XYZ Euler angles in degrees" },
+                scale: { ...vector, items: { type: "number", exclusiveMinimum: 0 } },
+              },
+            },
+          },
+        },
+      },
+      async execute(_id, params) {
+        if (!deps.workbenchBus) return errResult("当前会话未连接到工作台。");
+        if (!Array.isArray(params.edits) || !params.edits.length || params.edits.length > 64) {
+          return errResult("请选择要修改的对象。");
+        }
+        try {
+          await deps.workbenchBus.requestSceneEdit(params.edits as StudioObjectEdit[]);
+          return okResult(`视口已确认修改 ${params.edits.length} 个对象，可一步撤销。尚未保存到文件。`);
+        } catch (err) {
+          return errResult(err instanceof Error ? err.message : String(err));
         }
       },
     });

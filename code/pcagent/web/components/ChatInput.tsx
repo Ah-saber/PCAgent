@@ -91,6 +91,9 @@ import {
   revokeImagePreview,
 } from "@/lib/composer-images";
 import type { AttachedImage } from "@/lib/composer-images";
+import { useStudioStore } from "@/lib/studio/studio-store";
+import { useShallow } from "zustand/react/shallow";
+import { composeStudioMessage, selectionChip } from "@/lib/studio/selection-context";
 import type { StudioSelectionChip } from "../../core/src/types";
 export type { AttachedImage };
 export { filterModelOptions } from "./ModelSelector";
@@ -105,6 +108,7 @@ interface Props {
   onPromptWithStreamingBehavior?: (message: string, behavior: "steer" | "followUp", images?: AttachedImage[]) => void;
   isStreaming: boolean;
   /** Text-only composer without the session controls or outer spacing. */
+  studioEnabled?: boolean;
   compact?: boolean;
   model?: { provider: string; modelId: string } | null;
   isAutoModelSelection?: boolean;
@@ -471,6 +475,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   draftKey,
   cwd,
   onAttachFiles,
+  studioEnabled = false,
   compact = false,
 }: Props, ref) {
   const { t, locale } = useI18n();
@@ -493,8 +498,17 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     draftKey ? getDraft(draftKey)?.references ?? [] : []
   ));
   const [studioChips, setStudioChips] = useState<StudioSelectionChip[]>([]);
-  const studioChipsRef = useRef(studioChips);
-  studioChipsRef.current = studioChips;
+  const liveNodes = useStudioStore(useShallow((s) =>
+    studioEnabled && s.mode === "edit" && !s.overlayDrawer && s.tool !== "box_select"
+      ? s.nodes.filter((n) => n.visible && s.selectedIds.includes(n.id))
+      : [],
+  ));
+  const selection = useStudioStore((s) => studioEnabled ? s.selectedIds : null);
+  const [dismissed, setDismissed] = useState<{ selection: typeof selection; ids: string[] } | null>(null);
+  const shownChips = studioChips.length ? studioChips : liveNodes
+    .filter((n) => dismissed?.selection !== selection || !dismissed.ids.includes(n.id)).map(selectionChip);
+  const studioChipsRef = useRef(shownChips);
+  studioChipsRef.current = shownChips;
   const trimmedValue = value.trimStart();
   const bashMode = attachedImages.length === 0 && attachedReferences.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
@@ -819,7 +833,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       setStudioChips((prev) => {
         const merged = [...prev];
         for (const chip of chips) {
-          const idx = merged.findIndex((c) => c.id === chip.id);
+          const idx = merged.findIndex((c) => c.id === chip.id || (chip.nodeId && c.nodeId === chip.nodeId));
           if (idx >= 0) merged[idx] = chip;
           else merged.push(chip);
         }
@@ -833,10 +847,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     },
     sendPrompt(text: string, files?: File[], chips?: StudioSelectionChip[]) {
       const mergedChips = chips && chips.length > 0 ? chips : studioChipsRef.current;
-      const chipBlock = mergedChips.length > 0
-        ? `[3D 视口选中上下文]\n${mergedChips.map((c) => `- ${c.label}${c.summary ? `：${c.summary}` : ""}${c.contextPrompt ? `\n  ${c.contextPrompt}` : ""}`).join("\n")}\n\n`
-        : "";
-      const finalText = `${chipBlock}${text.trim()}`.trim();
+      const finalText = composeStudioMessage(text.trim(), mergedChips);
       if (!finalText && (!files || files.length === 0)) return;
       studioChipsRef.current = [];
       setStudioChips([]);
@@ -1084,10 +1095,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   const handleSend = useCallback(() => {
     const chips = studioChipsRef.current;
-    const chipBlock = chips.length > 0
-      ? `[3D 视口选中上下文]\n${chips.map((c) => `- ${c.label}${c.summary ? `：${c.summary}` : ""}${c.contextPrompt ? `\n  ${c.contextPrompt}` : ""}`).join("\n")}\n\n`
-      : "";
-    const composedValue = chipBlock ? `${chipBlock}${value}` : value;
+    const question = !value.trim() && attachedImages.length && chips.length ? "请解释图中选中的内容。" : value;
+    const composedValue = composeStudioMessage(question, chips);
     return sendDraft({
       value: composedValue,
       attachedImages,
@@ -2032,12 +2041,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           </div>
         )}
         {/* 3D Studio selected object / marquee chips (Spline style) */}
-        {studioChips.length > 0 && (
+        {shownChips.length > 0 && (
           <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
-            {studioChips.map((chip) => (
+            {shownChips.map((chip) => (
               <span
                 key={chip.id}
-                title={chip.summary || chip.contextPrompt || chip.label}
+                title={[chip.summary, chip.contextPrompt].filter(Boolean).join("\n") || chip.label}
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
@@ -2054,18 +2063,23 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               >
                 <span style={{ color: "#7cb0ff", fontFamily: "var(--font-mono)" }}>↳</span>
                 <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {chip.label}
+                  <span className="max-w-40 truncate">{chip.label}</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => {
+                    const node = liveNodes.find((n) => n.id === chip.nodeId);
+                    if (node) setDismissed((prev) => ({
+                      selection,
+                      ids: [...(prev?.selection === selection ? prev.ids : []), node.id],
+                    }));
                     setStudioChips((prev) => {
                       const next = prev.filter((c) => c.id !== chip.id);
                       studioChipsRef.current = next;
                       return next;
                     });
                   }}
-                  aria-label="Remove 3D selection chip"
+                  aria-label={`移除引用 ${chip.label}`}
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -2657,6 +2671,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 : isStreaming && (onSteer || onFollowUp)
                 ? t("chat.steerPlaceholder")
                 : isStreaming ? t("chat.agentPlaceholder")
+                : studioEnabled ? (shownChips.length ? "输入问题或修改要求…" : "描述想法，或输入 / 使用命令")
                 : t("chat.messagePlaceholder")
             }
             rows={1}
@@ -2672,7 +2687,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               fontSize: "var(--chat-content-font-size, 14px)",
               lineHeight: 1.6,
               fontFamily: "inherit",
-              minHeight: compact ? 96 : 24,
+              minHeight: compact ? 96 : studioEnabled ? 48 : 24,
               maxHeight: COMPOSER_MAX_HEIGHT,
               overflow: "auto",
             }}
@@ -2754,6 +2769,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             <button
               onClick={handleSend}
               disabled={!value.trim() && !attachedImages.length}
+              className="studio-send"
               title={t("chat.send")}
               aria-label={t("chat.send")}
               style={{

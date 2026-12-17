@@ -1,15 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
-import { Bot, FolderOpen, Layers, X } from "lucide-react";
+import { Ellipsis, Plus, X } from "lucide-react";
 import { PcagentWorkbench } from "../PcagentWorkbench";
 import { StudioAssetsBrowser } from "./StudioAssetsBrowser";
 import { StudioBottomDock } from "./StudioBottomDock";
 import { StudioCodeView } from "./StudioCodeView";
 import { StudioInspector } from "./StudioInspector";
 import { StudioOutliner } from "./StudioOutliner";
-import { StudioFloatingToolbar, StudioTopBar } from "./StudioTopBar";
+import { StudioProjectBar, StudioTopBar } from "./StudioTopBar";
 import { StudioViewport } from "./StudioViewport";
 import {
   useStudioStore,
@@ -18,10 +18,12 @@ import {
   type StudioRenderItem,
   type StudioSelectionPayload,
 } from "@/lib/studio/studio-store";
+import type { WorkspaceGlbAsset } from "@/app/api/pcagent/scenes/route";
 import type { NedoRunRecord, WorkbenchCommandEvent, WorkbenchTabKey } from "../../../core/src/types";
 
 export interface SplineStudioShellProps {
   chatSlot: React.ReactNode;
+  onNewChat: () => void;
   command: WorkbenchCommandEvent | null;
   onToggleSidebar: () => void;
   onSwitchClassicLayout: () => void;
@@ -32,15 +34,7 @@ export interface SplineStudioShellProps {
 }
 
 interface ScenesBootstrapResponse {
-  glbAssets?: Array<{
-    id: string;
-    name: string;
-    filePath: string;
-    relativePath: string;
-    url: string;
-    updatedAt?: string;
-    runId?: string;
-  }>;
+  glbAssets?: WorkspaceGlbAsset[];
   renders?: StudioRenderItem[];
   rolloutRuns?: NedoRunRecord[];
 }
@@ -54,6 +48,7 @@ const DRAWER_TITLES: Record<Exclude<StudioOverlayDrawer, null>, { title: string;
 
 export function SplineStudioShell({
   chatSlot,
+  onNewChat,
   command,
   onToggleSidebar,
   onSwitchClassicLayout,
@@ -66,6 +61,7 @@ export function SplineStudioShell({
   const leftTab = useStudioStore((s) => s.leftTab);
   const inspectorOpen = useStudioStore((s) => s.inspectorOpen);
   const overlayDrawer = useStudioStore((s) => s.overlayDrawer);
+  const agentCanUndo = useStudioStore((s) => s.undoStack.at(-1)?.label.startsWith("Agent ·"));
   const statusBanner = useStudioStore((s) => s.statusBanner);
   const nodeCount = useStudioStore((s) => s.nodes.length);
 
@@ -79,7 +75,7 @@ export function SplineStudioShell({
   const addNedoRolloutNode = useStudioStore((s) => s.addNedoRolloutNode);
   const selectNodes = useStudioStore((s) => s.selectNodes);
 
-  const bootstrappedRef = useRef(false);
+  const [chatToolsOpen, setChatToolsOpen] = useState(false);
   const lastSeqRef = useRef<number>(0);
 
   // Auto-clear transient status banner
@@ -91,21 +87,24 @@ export function SplineStudioShell({
 
   // Bootstrap real workspace assets (Blender GLB / renders / calibrated NeDO rollout) on first mount
   useEffect(() => {
-    if (bootstrappedRef.current) return;
-    bootstrappedRef.current = true;
-    let cancelled = false;
-    void fetch("/api/pcagent/scenes")
+    const request = new AbortController();
+    void fetch("/api/pcagent/scenes", { signal: request.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: ScenesBootstrapResponse | null) => {
-        if (cancelled || !data) return;
+        if (request.signal.aborted || !data) return;
         if (Array.isArray(data.renders) && data.renders.length > 0) {
           setRenders(data.renders);
         }
-        const latestGlb = data.glbAssets?.[0];
+        const state = useStudioStore.getState();
+        if (state.undoStack.length || state.redoStack.length || state.selectedIds.length) return;
+        const assets = data.glbAssets?.filter((asset) =>
+          !asset.name.toLowerCase().endsWith(".obj") && (!asset.runStatus || asset.runStatus === "completed"));
+        const latestGlb = assets?.find((asset) => asset.sourceRunId) ?? assets?.[0];
         const latestRollout = data.rolloutRuns?.[0];
         if (latestGlb) {
           addGlbNode({
-            name: latestGlb.name,
+            name: latestGlb.caseName || latestGlb.name,
+            sourceRunId: latestGlb.sourceRunId,
             sourceUrl: latestGlb.url,
             sourcePath: latestGlb.filePath,
             replaceStarter: true,
@@ -118,12 +117,14 @@ export function SplineStudioShell({
             replaceStarter: true,
           });
         }
+        // Initial framing should never attach an asset to an unrelated chat.
+        if (latestGlb || latestRollout) state.clearSelection();
       })
       .catch(() => {
         // Non-fatal: starter studio scene stays active
       });
     return () => {
-      cancelled = true;
+      request.abort();
     };
   }, [addGlbNode, addNedoRolloutNode, setRenders]);
 
@@ -142,6 +143,7 @@ export function SplineStudioShell({
         name: command.label || command.scenePath.split(/[\\/]/).pop() || "BlenderScene.glb",
         sourceUrl: fileUrl,
         sourcePath: command.scenePath,
+        isolate: true,
         replaceStarter: true,
       });
       setOverlayDrawer(null);
@@ -169,6 +171,7 @@ export function SplineStudioShell({
       addNedoRolloutNode({
         runId: command.runId,
         name: command.label || command.runId,
+        isolate: true,
         replaceStarter: true,
       });
       setOverlayDrawer(null);
@@ -254,38 +257,20 @@ export function SplineStudioShell({
     };
   }, [command, overlayDrawer]);
 
-  const leftTabs: Array<{ id: StudioLeftTab; label: string; icon: React.ReactNode; badge?: number }> = [
-    { id: "agent", label: "Agent", icon: <Bot className="h-3.5 w-3.5" strokeWidth={1.6} /> },
-    {
-      id: "objects",
-      label: "Objects",
-      icon: <Layers className="h-3.5 w-3.5" strokeWidth={1.6} />,
-      badge: nodeCount,
-    },
-    { id: "assets", label: "Assets", icon: <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.6} /> },
+  const leftTabs: Array<{ id: StudioLeftTab; label: string; badge?: number }> = [
+    { id: "agent", label: "Agent" },
+    { id: "objects", label: "Objects", badge: nodeCount },
+    { id: "assets", label: "Assets" },
   ];
 
   return (
-    <div
-      className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[#0f1014] text-zinc-100"
-      data-pcagent-studio="true"
-    >
-      {/* Top 44px Spline Studio Bar */}
-      <StudioTopBar
-        onToggleSidebar={onToggleSidebar}
-        onSwitchClassicLayout={onSwitchClassicLayout}
-        onOpenMcpSettings={onOpenMcpSettings}
-        onSendToAgent={handleStudioSendToAgent}
-      />
-
-      {/* Main 3-Pane Resizable Studio Body */}
-      <div className="min-h-0 flex-1 overflow-hidden">
+    <div className="studio-shell flex h-full min-w-0 flex-1 overflow-hidden" data-pcagent-studio="true">
+      <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
         <Group orientation="horizontal" className="h-full w-full">
-          {/* Left Panel: Agent (live Pi Chat) | Objects | Assets */}
-          <Panel defaultSize="28%" minSize="20%" maxSize="46%" id="studio-left">
-            <div className="flex h-full flex-col border-r border-white/[0.08] bg-[#131419]">
-              {/* Spline-style clean 3-tab strip */}
-              <div className="flex h-9 shrink-0 items-center gap-1 border-b border-white/[0.08] bg-[#111216] px-2">
+          <Panel defaultSize="27%" minSize="290px" maxSize="46%" id="studio-left">
+            <div className="studio-left flex h-full flex-col" data-tools-open={chatToolsOpen}>
+              <StudioProjectBar onToggleSidebar={onToggleSidebar} />
+              <div className="studio-tabs studio-bar">
                 {leftTabs.map((tab) => {
                   const active = leftTab === tab.id;
                   return (
@@ -293,13 +278,8 @@ export function SplineStudioShell({
                       key={tab.id}
                       type="button"
                       onClick={() => setLeftTab(tab.id)}
-                      className={`flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border text-[11.5px] font-medium transition-colors ${
-                        active
-                          ? "border-[#4f8cff]/40 bg-[#4f8cff]/15 text-[#8cb8ff]"
-                          : "border-transparent text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200"
-                      }`}
+                      aria-pressed={active}
                     >
-                      {tab.icon}
                       <span>{tab.label}</span>
                       {typeof tab.badge === "number" && (
                         <span className="rounded bg-white/[0.07] px-1 text-[10px] tabular-nums text-zinc-300">
@@ -309,6 +289,15 @@ export function SplineStudioShell({
                     </button>
                   );
                 })}
+                <div className="ml-auto flex items-center">
+                  <button type="button" title="新建会话" onClick={() => { setLeftTab("agent"); onNewChat(); }}>
+                    <Plus size={16} />
+                  </button>
+                  <button type="button" title="会话工具与调试" aria-expanded={chatToolsOpen && leftTab === "agent"}
+                    onClick={() => { setLeftTab("agent"); setChatToolsOpen(leftTab !== "agent" || !chatToolsOpen); }}>
+                    <Ellipsis size={16} />
+                  </button>
+                </div>
               </div>
 
               {/* Agent tab: ALWAYS mounted so live streaming Pi sessions & composer drafts are never lost */}
@@ -342,25 +331,17 @@ export function SplineStudioShell({
 
           {/* Center Stage: 3D Viewport / Code Editor + Bottom Timeline & Render Gallery */}
           <Panel
-            defaultSize={inspectorOpen ? "50%" : "72%"}
+            defaultSize={inspectorOpen ? "51%" : "73%"}
             minSize="32%"
             id="studio-stage"
           >
-            <div className="flex h-full min-w-0 flex-col overflow-hidden bg-[#0f1014]">
-              <div className="relative min-h-0 flex-1 overflow-hidden">
+            <div className="studio-stage flex h-full min-w-0 flex-col overflow-hidden">
+              <StudioTopBar onSwitchClassicLayout={onSwitchClassicLayout} onOpenMcpSettings={onOpenMcpSettings} />
+              <div className="studio-canvas relative min-h-0 flex-1 overflow-hidden">
                 {/* Keep 3D WebGL Viewport mounted even in Code mode so camera & assets stay instant */}
                 <div className={mode === "code" ? "hidden" : "h-full w-full"}>
                   <StudioViewport onSendSelectionToAgent={handleStudioSendToAgent} />
                 </div>
-
-                {/* Spline-signature centered floating toolbar over 3D viewport */}
-                {mode !== "code" && !overlayDrawer && (
-                  <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-3">
-                    <div className="pointer-events-auto">
-                      <StudioFloatingToolbar onSendToAgent={handleStudioSendToAgent} />
-                    </div>
-                  </div>
-                )}
 
                 {/* Code Mode View */}
                 {mode === "code" && (
@@ -371,9 +352,15 @@ export function SplineStudioShell({
 
                 {/* Transient Status Toast (placed below floating toolbar so it never occludes tool buttons) */}
                 {statusBanner && (
-                  <div className="pointer-events-auto absolute right-3 top-14 z-30 flex max-w-xs items-center gap-2 rounded-lg border border-[#4f8cff]/35 bg-[#161822]/95 px-3 py-1.5 text-[11.5px] text-zinc-100 shadow-xl backdrop-blur-md">
+                  <div className="pointer-events-auto absolute right-3 top-3 z-30 flex max-w-xs items-center gap-2 rounded-lg border border-[#4f8cff]/35 bg-[#161822]/95 px-3 py-1.5 text-[11.5px] text-zinc-100 shadow-xl backdrop-blur-md">
                     <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#4f8cff]" />
-                    <span className="truncate">{statusBanner}</span>
+                    <span className="break-words" role="status">{statusBanner}</span>
+                    {agentCanUndo && statusBanner.startsWith("Agent 已修改") && (
+                      <button type="button" className="shrink-0 text-blue-300" onClick={() => {
+                        useStudioStore.getState().undo();
+                        setStatusBanner(null);
+                      }}>撤销</button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setStatusBanner(null)}
@@ -425,7 +412,7 @@ export function SplineStudioShell({
           {inspectorOpen && (
             <>
               <Separator className="w-[3px] bg-transparent transition-colors hover:bg-[#4f8cff]/50 active:bg-[#4f8cff]" />
-              <Panel defaultSize="22%" minSize="18%" maxSize="34%" id="studio-inspector">
+              <Panel defaultSize="22%" minSize="248px" maxSize="34%" id="studio-inspector">
                 <div className="h-full overflow-x-hidden border-l border-white/[0.08] bg-[#131419]">
                   <StudioInspector onSendToAgent={handleStudioSendToAgent} />
                 </div>

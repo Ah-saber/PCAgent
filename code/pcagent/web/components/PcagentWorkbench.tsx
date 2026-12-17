@@ -885,7 +885,7 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
             onClick={() => void handleToggleMode("ask")}
             className="rounded border px-2 py-0.5 font-medium"
             style={{
-              borderColor: execMode === "ask" ? "#f59e0b" : "var(--border)",
+              borderColor: execMode === "ask" ? "var(--warning)" : "var(--border)",
               background: execMode === "ask" ? "var(--bg-selected)" : "transparent",
               color: execMode === "ask" ? "var(--text)" : "var(--text-muted)",
             }}
@@ -2127,10 +2127,10 @@ export function PcagentWorkbench({ active = true, command, onOpenFile, onSendToM
                 )}
 
                 <div className="grid grid-cols-1 gap-2">
-                  <MetricSparkline title="CMA-ES Chamfer Distance (mm)" points={calibChamferPoints} color="#10b981" />
+                  <MetricSparkline title="CMA-ES Chamfer Distance (mm)" points={calibChamferPoints} color="var(--success)" />
                   <MetricSparkline title="CMA-ES Tracked RMSE (mm)" points={calibRmsePoints} color="#06b6d4" />
                   <MetricSparkline title="edge_p99 (拉伸畸变)" points={inferEdgePoints} color="#38bdf8" />
-                  <MetricSparkline title="body_max_depth_mm (穿透深度)" points={inferDepthPoints} color="#f59e0b" />
+                  <MetricSparkline title="body_max_depth_mm (穿透深度)" points={inferDepthPoints} color="var(--warning)" />
                   <MetricSparkline title="train loss" points={trainLossPoints} color="#a78bfa" />
                 </div>
 

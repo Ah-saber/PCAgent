@@ -29,6 +29,7 @@ import { DebugPanel, DebugPanelBoundary } from "./DebugPanel";
 import { SessionChatPanel } from "./SessionChatPanel";
 import { TerminalPanel } from "./TerminalPanel";
 import { PcagentWorkbench } from "./PcagentWorkbench";
+import { receiveSceneEdit } from "@/lib/studio/selection-context";
 import { SplineStudioShell } from "./studio/SplineStudioShell";
 import type { StudioSelectionPayload } from "@/lib/studio/studio-store";
 import type { WorkbenchCommandEvent } from "../../core/src/types";
@@ -598,6 +599,7 @@ export function AppShell() {
     if (studioSidebarInitializedRef.current) return;
     if (studioLayout === "studio" && !isMobile) {
       studioSidebarInitializedRef.current = true;
+      desktopSidebarOpenRef.current = false;
       setSidebarOpen(false);
     }
   }, [isMobile, studioLayout]);
@@ -1485,6 +1487,10 @@ export function AppShell() {
           const ev = payload.event;
           lastSeq = Math.max(lastSeq, ev.seq);
 
+          if (ev.action === "edit_scene" && ev.sceneEdit) {
+            void receiveSceneEdit(ev.sceneEdit);
+            return;
+          }
           if (ev.action === "open_file" && ev.filePath) {
             handleOpenFile(ev.filePath, ev.fileName || getFileName(ev.filePath), {
               sourceSessionId: selectedSession?.id ?? null,
@@ -1557,7 +1563,7 @@ export function AppShell() {
       if (payload.prompt.trim()) {
         input.setText(payload.prompt);
       }
-      input.focus();
+      requestAnimationFrame(() => input.focus());
     }
   }, []);
 
@@ -2121,7 +2127,7 @@ export function AppShell() {
   const renderChatToolbarActions = (mobile: boolean) => {
     if (!mobile && !showChat) return null;
     return (
-      <div style={{ display: "flex", alignItems: "stretch", height: "100%" }}>
+      <div className="session-toolbar-actions" style={{ display: "flex", alignItems: "stretch", height: "100%" }}>
         <button
           type="button"
           onClick={() => {
@@ -3094,6 +3100,7 @@ export function AppShell() {
               onSessionForked={handleSessionForked}
               onSideSession={handleSideSession}
               modelsRefreshKey={modelsRefreshKey}
+              studioEnabled={studioLayout === "studio" && !isMobile}
               chatInputRef={chatInputRef}
               onToolbarFeed={handleToolbarFeed}
               onLongLivedUiFeed={setLongLivedUiFeed}
@@ -3183,6 +3190,10 @@ export function AppShell() {
         return (
           <SplineStudioShell
             chatSlot={chatColumnSlot}
+            onNewChat={() => {
+              const cwd = newSessionCwd ?? activeCwd;
+              if (!sidebarControlRef.current?.startNewSession() && cwd) handleNewSession(`studio-${Date.now()}`, cwd);
+            }}
             command={pcagentCommand}
             onToggleSidebar={handleSidebarToggle}
             onSwitchClassicLayout={() => handleSetStudioLayout("classic")}

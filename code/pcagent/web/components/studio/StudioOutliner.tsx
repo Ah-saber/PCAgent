@@ -1,5 +1,7 @@
 "use client";
 
+import { selectionChip } from "@/lib/studio/selection-context";
+
 import { useCallback, useMemo, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
@@ -62,17 +64,6 @@ function NodeKindIcon({ kind }: { kind: StudioNodeKind }) {
   }
 }
 
-function summarizeNode(node: StudioSceneNode): string {
-  const pos = node.position.map((v) => v.toFixed(2)).join(", ");
-  const parts = [`kind=${node.kind}`, `pos=[${pos}]`];
-  if (node.primitiveType) parts.push(`primitive=${node.primitiveType}`);
-  if (node.runId) parts.push(`runId=${node.runId}`);
-  if (node.modelId) parts.push(`modelId=${node.modelId}`);
-  if (node.sourcePath) parts.push(`path=${node.sourcePath}`);
-  if (node.meshStats) parts.push(`${node.meshStats.vertices}v/${node.meshStats.faces}f`);
-  return parts.join(" · ");
-}
-
 export function StudioOutliner({ onSendToAgent }: StudioOutlinerProps) {
   const nodes = useStudioStore((s) => s.nodes);
   const selectedIds = useStudioStore((s) => s.selectedIds);
@@ -125,24 +116,10 @@ export function StudioOutliner({ onSendToAgent }: StudioOutlinerProps) {
       const snapshot = viewportActions
         ? await viewportActions.captureViewportPng(`obj_${targetNodes[0].name}`)
         : null;
-      const chips = targetNodes.map((n) => ({
-        id: `obj_${n.id}_${Date.now()}`,
-        label: n.name,
-        kind: (n.kind === "nedo_rollout" ? "rollout" : "object") as "object" | "rollout",
-        objectName: n.name,
-        summary: summarizeNode(n),
-        contextPrompt: `场景对象 ${n.name} (${summarizeNode(n)})`,
-      }));
-      const names = targetNodes.map((n) => `\`${n.name}\``).join("、");
-      const prompt =
-        targetNodes.length === 1
-          ? `请针对场景对象 ${names}（${summarizeNode(targetNodes[0])}）进行修改或优化：`
-          : `请针对选中的 ${targetNodes.length} 个场景对象（${names}）进行协同调整：`;
-
       onSendToAgent({
-        prompt,
+        prompt: "",
         images: snapshot ? [snapshot] : undefined,
-        chips,
+        chips: targetNodes.map(selectionChip),
         mode: "draft",
       });
     },

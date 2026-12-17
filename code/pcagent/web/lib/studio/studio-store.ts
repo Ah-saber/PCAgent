@@ -23,6 +23,12 @@ export interface StudioLightProps {
   lightType: StudioLightType;
   color: string;
   intensity: number;
+  /** Radius of the light source orb in meters (editor gizmo scale). Defaults to 0.11. */
+  size?: number;
+  /** Reach/cutoff distance in meters for point/spot lights (point: 24, spot: 30). */
+  distance?: number;
+  /** Falloff exponent for point/spot lights (point: 1.5, spot: 1.4). */
+  decay?: number;
 }
 
 export interface StudioCameraProps {
@@ -49,6 +55,8 @@ export interface StudioSceneNode {
   sourceUrl?: string;
   /** Original absolute or workspace-relative file path on disk */
   sourcePath?: string;
+  /** Underlying simulation for a Blender export, distinct from a live rollout. */
+  sourceRunId?: string;
   /** Linked NeDO runId when kind === "nedo_rollout" */
   runId?: string;
   /** Linked PhysicalModelIR id when associated with cloth physics */
@@ -111,8 +119,16 @@ export interface StudioViewportActions {
   captureViewportPng: (label?: string) => Promise<File | null>;
 }
 
+interface AssetDisplay {
+  replaceStarter?: boolean;
+  isolate?: boolean;
+}
+
 interface HistorySnapshot {
   label: string;
+  assetSwitch: boolean;
+  bottomDockOpen: boolean;
+  timeline: StudioTimelineState;
   nodes: StudioSceneNode[];
   selectedIds: string[];
 }
@@ -295,8 +311,8 @@ export interface StudioStoreState {
   addPrimitive: (type: StudioPrimitiveType) => StudioSceneNode;
   addLight: (type: StudioLightType) => StudioSceneNode;
   addCamera: () => StudioSceneNode;
-  addGlbNode: (opts: { name: string; sourceUrl: string; sourcePath?: string; replaceStarter?: boolean }) => StudioSceneNode;
-  addNedoRolloutNode: (opts: { runId: string; name?: string; modelId?: string; replaceStarter?: boolean }) => StudioSceneNode;
+  addGlbNode: (opts: { name: string; sourceUrl: string; sourcePath?: string; sourceRunId?: string } & AssetDisplay) => StudioSceneNode;
+  addNedoRolloutNode: (opts: { runId: string; name?: string; modelId?: string } & AssetDisplay) => StudioSceneNode;
   removeNode: (id: string) => void;
   duplicateNode: (id: string) => StudioSceneNode | null;
   renameNode: (id: string, name: string) => void;
@@ -310,7 +326,7 @@ export interface StudioStoreState {
   updateNodeMaterial: (id: string, patch: Partial<StudioMaterialProps>, commitUndo?: boolean) => void;
   updateNodeLight: (id: string, patch: Partial<StudioLightProps>, commitUndo?: boolean) => void;
   updateNodeCamera: (id: string, patch: Partial<StudioCameraProps>, commitUndo?: boolean) => void;
-  updateNodeMeshStats: (id: string, stats: { vertices: number; faces: number }) => void;
+  updateNodeMeshStats: (id: string, stats: { vertices: number; faces: number }, material?: StudioMaterialProps) => void;
 
   loadSceneDocument: (doc: StudioSceneDocument) => void;
   exportSceneDocument: () => StudioSceneDocument;
@@ -324,29 +340,92 @@ export interface StudioStoreState {
 }
 
 export const useStudioStore = create<StudioStoreState>((set, get) => {
-  const pushSnapshot = (label: string) => {
+  const snapshot = (state: StudioStoreState, label: string, assetSwitch = false): HistorySnapshot => ({
+    label,
+    assetSwitch,
+    bottomDockOpen: state.bottomDockOpen,
+    nodes: cloneNodes(state.nodes),
+    selectedIds: [...state.selectedIds],
+    timeline: { ...state.timeline },
+  });
+
+  const pushSnapshot = (label: string, assetSwitch = false) => {
     const state = get();
-    const snap: HistorySnapshot = {
-      label,
-      nodes: cloneNodes(state.nodes),
-      selectedIds: [...state.selectedIds],
-    };
+    const snap = snapshot(state, label, assetSwitch);
     const nextUndo = [...state.undoStack, snap].slice(-MAX_HISTORY);
     set({ undoStack: nextUndo, redoStack: [] });
   };
 
+  const restoreHistory = (direction: "undo" | "redo") => {
+    const state = get();
+    const from = direction === "undo" ? "undoStack" : "redoStack";
+    const to = direction === "undo" ? "redoStack" : "undoStack";
+    const previous = state[from].at(-1);
+    if (!previous) return;
+    const current = snapshot(state, previous.label, previous.assetSwitch);
+    set({
+      nodes: cloneNodes(previous.nodes),
+      selectedIds: [...previous.selectedIds],
+      ...(previous.timeline.activeRunId !== state.timeline.activeRunId && {
+        timeline: previous.timeline,
+        bottomDockOpen: previous.bottomDockOpen,
+      }),
+      [from]: state[from].slice(0, -1),
+      [to]: [...state[to], current].slice(-MAX_HISTORY),
+      statusBanner: null,
+    });
+    // A new file can be many times larger than the previous model.
+    if (previous.assetSwitch) state.viewportActions?.focusObject();
+  };
+
+  // Opening a file hides other imported models in one undo step. Adding keeps them visible.
+  const showAsset = (node: StudioSceneNode, { replaceStarter, isolate }: AssetDisplay) => {
+    const state = get();
+    const existing = state.nodes.includes(node);
+    const nodes = state.nodes
+      .filter((n) => !replaceStarter || (n.id !== "node_showcase_orb" && n.id !== "node_pedestal"))
+      .map((n) => {
+        if (n === node) return n.visible ? n : { ...n, visible: true };
+        if (isolate && n.visible && !n.locked && (n.kind === "glb" || n.kind === "nedo_rollout")) {
+          return { ...n, visible: false };
+        }
+        return n;
+      });
+    if (!existing) nodes.push(node);
+    if (!existing || nodes.length !== state.nodes.length || nodes.some((n, i) => n !== state.nodes[i])) {
+      pushSnapshot(`载入 ${node.name}`, true);
+    }
+    const timeline = state.timeline;
+    const runId = node.runId;
+    const activeHidden = timeline.activeRunId && !nodes.some((n) => n.visible && n.runId === timeline.activeRunId);
+    set({
+      nodes,
+      selectedIds: [node.id],
+      ...(runId ? {
+        bottomDockOpen: true,
+        timeline: { ...timeline, activeRunId: runId, frame: 0, playing: true,
+          totalFrames: timeline.activeRunId === runId ? timeline.totalFrames : 0 },
+      } : activeHidden ? {
+        bottomDockOpen: false,
+        timeline: { ...timeline, activeRunId: null, frame: 0, playing: false, totalFrames: 0 },
+      } : {}),
+    });
+    if (existing) state.viewportActions?.focusObject(node.id);
+    return nodes.find((n) => n.id === node.id)!;
+  };
+
   return {
     sceneId: "default_studio",
-    sceneName: "PCAgent Cloth & Blender Studio",
+    sceneName: "PCAgent Studio",
     versionLabel: "v3.0",
-    background: "#131419",
-    showGrid: true,
+    background: "#424855",
+    showGrid: false,
     wireframeAll: false,
     mode: "edit",
     tool: "select",
     leftTab: "agent",
-    inspectorOpen: true,
-    bottomDockOpen: true,
+    inspectorOpen: false,
+    bottomDockOpen: false,
     overlayDrawer: null,
     nodes: createDefaultStudioNodes(),
     selectedIds: [],
@@ -373,7 +452,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => {
     statusBanner: null,
     viewportActions: null,
 
-    setMode: (mode) => set({ mode }),
+    setMode: (mode) => set({ mode, overlayDrawer: null, ...(mode !== "edit" && { tool: "select" as const }) }),
     setTool: (tool) => set({ tool }),
     setLeftTab: (leftTab) => set({ leftTab }),
     setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
@@ -397,39 +476,8 @@ export const useStudioStore = create<StudioStoreState>((set, get) => {
 
     pushUndoSnapshot: (label) => pushSnapshot(label),
 
-    undo: () => {
-      const state = get();
-      if (state.undoStack.length === 0) return;
-      const prev = state.undoStack[state.undoStack.length - 1];
-      const currentSnap: HistorySnapshot = {
-        label: prev.label,
-        nodes: cloneNodes(state.nodes),
-        selectedIds: [...state.selectedIds],
-      };
-      set({
-        nodes: cloneNodes(prev.nodes),
-        selectedIds: [...prev.selectedIds],
-        undoStack: state.undoStack.slice(0, -1),
-        redoStack: [...state.redoStack, currentSnap].slice(-MAX_HISTORY),
-      });
-    },
-
-    redo: () => {
-      const state = get();
-      if (state.redoStack.length === 0) return;
-      const next = state.redoStack[state.redoStack.length - 1];
-      const currentSnap: HistorySnapshot = {
-        label: next.label,
-        nodes: cloneNodes(state.nodes),
-        selectedIds: [...state.selectedIds],
-      };
-      set({
-        nodes: cloneNodes(next.nodes),
-        selectedIds: [...next.selectedIds],
-        redoStack: state.redoStack.slice(0, -1),
-        undoStack: [...state.undoStack, currentSnap].slice(-MAX_HISTORY),
-      });
-    },
+    undo: () => restoreHistory("undo"),
+    redo: () => restoreHistory("redo"),
 
     addPrimitive: (primitiveType) => {
       pushSnapshot(`Add ${primitiveType}`);
@@ -503,13 +551,9 @@ export const useStudioStore = create<StudioStoreState>((set, get) => {
       return node;
     },
 
-    addGlbNode: ({ name, sourceUrl, sourcePath, replaceStarter }) => {
-      pushSnapshot(`Load GLB ${name}`);
+    addGlbNode: ({ name, sourceUrl, sourcePath, sourceRunId, ...display }) => {
       const existing = get().nodes.find((n) => n.kind === "glb" && (n.sourceUrl === sourceUrl || (sourcePath && n.sourcePath === sourcePath)));
-      if (existing) {
-        set({ selectedIds: [existing.id] });
-        return existing;
-      }
+      if (existing) return showAsset(existing, display);
       const node: StudioSceneNode = {
         id: makeId("glb"),
         name: name.replace(/\.(glb|gltf)$/i, ""),
@@ -521,26 +565,14 @@ export const useStudioStore = create<StudioStoreState>((set, get) => {
         scale: [1, 1, 1],
         sourceUrl,
         sourcePath,
+        sourceRunId,
       };
-      set((s) => {
-        const base = replaceStarter
-          ? s.nodes.filter((n) => n.id !== "node_showcase_orb" && n.id !== "node_pedestal")
-          : s.nodes;
-        return { nodes: [...base, node], selectedIds: [node.id] };
-      });
-      return node;
+      return showAsset(node, display);
     },
 
-    addNedoRolloutNode: ({ runId, name, modelId, replaceStarter }) => {
-      pushSnapshot(`Load NeDO rollout ${runId}`);
+    addNedoRolloutNode: ({ runId, name, modelId, ...display }) => {
       const existing = get().nodes.find((n) => n.kind === "nedo_rollout" && n.runId === runId);
-      if (existing) {
-        set((s) => ({
-          selectedIds: [existing.id],
-          timeline: { ...s.timeline, activeRunId: runId, frame: 0, playing: true },
-        }));
-        return existing;
-      }
+      if (existing) return showAsset(existing, display);
       const node: StudioSceneNode = {
         id: makeId("nedo"),
         name: name || `NeDO_${runId.slice(0, 24)}`,
@@ -561,18 +593,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => {
           doubleSide: true,
         },
       };
-      set((s) => {
-        const base = replaceStarter
-          ? s.nodes.filter((n) => n.id !== "node_showcase_orb" && n.id !== "node_pedestal")
-          : s.nodes;
-        return {
-          nodes: [...base, node],
-          selectedIds: [node.id],
-          bottomDockOpen: true,
-          timeline: { ...s.timeline, activeRunId: runId, frame: 0, playing: true },
-        };
-      });
-      return node;
+      return showAsset(node, display);
     },
 
     removeNode: (id) => {
@@ -677,17 +698,17 @@ export const useStudioStore = create<StudioStoreState>((set, get) => {
       }));
     },
 
-    updateNodeMeshStats: (id, stats) => {
+    updateNodeMeshStats: (id, stats, material) => {
       const existing = get().nodes.find((n) => n.id === id);
       if (
         !existing ||
-        (existing.meshStats?.vertices === stats.vertices &&
+        ((existing.material || !material) && existing.meshStats?.vertices === stats.vertices &&
           existing.meshStats?.faces === stats.faces)
       ) {
         return;
       }
       set((s) => ({
-        nodes: s.nodes.map((n) => (n.id === id ? { ...n, meshStats: stats } : n)),
+        nodes: s.nodes.map((n) => (n.id === id ? { ...n, meshStats: stats, material: n.material ?? material } : n)),
       }));
     },
 

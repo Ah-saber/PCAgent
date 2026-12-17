@@ -449,7 +449,10 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forkEntryI
   // A message that quoted other sessions carries their transcripts as
   // `<session-reference>` blocks (lib/session-reference.ts): each shows as one
   // collapsed line, so the conversation around it stays readable (#1716).
-  const text = skill ? skill.args : content;
+  const messageText = skill ? skill.args : content;
+  const studioIndex = messageText.lastIndexOf("\n【3D 视口参考】\n");
+  const studioDetails = studioIndex < 0 ? "" : messageText.slice(studioIndex + "\n【3D 视口参考】\n".length);
+  const text = studioIndex < 0 ? messageText : messageText.slice(0, studioIndex);
   const segments = useMemo(() => splitSessionReferences(text), [text]);
 
   const imageBlocks: ImageContent[] =
@@ -459,8 +462,8 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forkEntryI
 
   const time = formatTime(message.timestamp);
   const canFork = !!forkEntryId && !!onFork;
-  const copyTarget = commandText ?? content;
-  const editTarget = commandText ? replaceUserMessageText(message, commandText) : message;
+  const copyTarget = commandText ?? (studioDetails ? text : content);
+  const editTarget = commandText || studioDetails ? replaceUserMessageText(message, copyTarget) : message;
 
   const imageBlocksNode = imageBlocks.length > 0 && (
     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -506,6 +509,14 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forkEntryI
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
             {imageBlocksNode}
+            {studioDetails && (
+              <details className="text-xs text-text-muted">
+                <summary className="cursor-pointer truncate">
+                  ↳ {studioDetails.split("\n").filter((line) => line.startsWith("- ")).map((line) => line.slice(2).split(" · ")[0]).join("、") || "视口参考"}
+                </summary>
+                <div className="mt-1 whitespace-pre-wrap break-all">{studioDetails}</div>
+              </details>
+            )}
             {skill && (
               <ExpandableBlock
                 label={t("chat.skillBlock")}

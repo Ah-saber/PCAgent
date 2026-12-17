@@ -63,13 +63,10 @@ export default function RootLayout({
       <head>
         <link rel="manifest" href="/manifest.webmanifest" crossOrigin="use-credentials" />
         <meta name="google" content="notranslate" />
-        <script
-          dangerouslySetInnerHTML={{
-            __html: THEME_INIT_SCRIPT,
-          }}
-        />
       </head>
       <body translate="no" className="notranslate" suppressHydrationWarning>
+        {/* Run before visible content, outside the head where extensions inject scripts. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         {children}
         <PwaRegistration />
       </body>

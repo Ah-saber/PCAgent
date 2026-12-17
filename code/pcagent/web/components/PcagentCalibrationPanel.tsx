@@ -187,14 +187,14 @@ function ConvergenceChart({
             y1={baselineY}
             x2={width - padR}
             y2={baselineY}
-            stroke="#f59e0b"
+            stroke="var(--warning)"
             strokeWidth="1.2"
             strokeDasharray="4 3"
           />
         )}
 
         {/* Best-so-far convergence polyline */}
-        <polyline fill="none" stroke="#10b981" strokeWidth="2.2" points={bestLine} />
+        <polyline fill="none" stroke="var(--success)" strokeWidth="2.2" points={bestLine} />
 
         {/* Per-evaluation scatter dots */}
         {valid.map((it) => {
@@ -208,7 +208,7 @@ function ConvergenceChart({
                 cx={cx}
                 cy={cy}
                 r={isGlobalBest ? 4.5 : it.isBaseline ? 4 : 2.8}
-                fill={isGlobalBest ? "#10b981" : it.isBaseline ? "#f59e0b" : isClipped ? "#f43f5e" : "#38bdf8"}
+                fill={isGlobalBest ? "var(--success)" : it.isBaseline ? "var(--warning)" : isClipped ? "#f43f5e" : "#38bdf8"}
                 stroke={isGlobalBest ? "#ffffff" : "none"}
                 strokeWidth={isGlobalBest ? 1.2 : 0}
               >
@@ -306,7 +306,7 @@ function ParamSearchPlot({
             cx={toX(p.idx)}
             cy={toY(p.logVal)}
             r={p.idx === bestIdx ? 4 : p.isBaseline ? 3.2 : 2.2}
-            fill={p.idx === bestIdx ? "#10b981" : p.isBaseline ? "#f59e0b" : color}
+            fill={p.idx === bestIdx ? "var(--success)" : p.isBaseline ? "var(--warning)" : color}
           >
             <title>{`eval #${p.idx}: ${paramKey}=${fmtNum(p.val)} ${unit} (obj=${p.obj.toFixed(2)}mm)`}</title>
           </circle>

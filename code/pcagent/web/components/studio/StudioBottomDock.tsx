@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import * as Slider from "@radix-ui/react-slider";
 import {
   Camera,
@@ -77,11 +77,7 @@ export function StudioBottomDock({ onSendToAgent }: StudioBottomDockProps) {
     }
   }, [setRenders]);
 
-  useEffect(() => {
-    if (renders.length === 0) {
-      void fetchRenders();
-    }
-  }, [fetchRenders, renders.length]);
+
 
   const maxFrame = Math.max(0, timeline.totalFrames - 1);
   const clampedFrame = Math.min(Math.max(0, timeline.frame), maxFrame);
@@ -181,7 +177,8 @@ export function StudioBottomDock({ onSendToAgent }: StudioBottomDockProps) {
 
   return (
     <section
-      className={`flex shrink-0 flex-col border-t border-white/[0.08] bg-[#111217] text-[12px] text-zinc-200 select-none transition-[height] duration-150 ${
+      data-open={bottomDockOpen}
+      className={`studio-dock flex shrink-0 flex-col border-t border-white/[0.08] bg-[#111217] text-[12px] text-zinc-200 select-none transition-[height] duration-150 ${
         bottomDockOpen ? "h-[140px]" : "h-[30px]"
       }`}
     >
@@ -192,7 +189,7 @@ export function StudioBottomDock({ onSendToAgent }: StudioBottomDockProps) {
             type="button"
             onClick={() => {
               setTab("timeline");
-              if (!bottomDockOpen) setBottomDockOpen(true);
+              setBottomDockOpen(tab !== "timeline" || !bottomDockOpen);
             }}
             className={`flex h-5 items-center gap-1.5 rounded px-2 text-[11px] font-medium transition-colors ${
               tab === "timeline" && bottomDockOpen
@@ -201,14 +198,14 @@ export function StudioBottomDock({ onSendToAgent }: StudioBottomDockProps) {
             }`}
           >
             <Film className="h-3 w-3" strokeWidth={1.6} />
-            <span>时间轴 (NeDO)</span>
+            <span>仿真时间轴</span>
           </button>
 
           <button
             type="button"
             onClick={() => {
               setTab("gallery");
-              if (!bottomDockOpen) setBottomDockOpen(true);
+              setBottomDockOpen(tab !== "gallery" || !bottomDockOpen);
             }}
             className={`flex h-5 items-center gap-1.5 rounded px-2 text-[11px] font-medium transition-colors ${
               tab === "gallery" && bottomDockOpen
@@ -217,7 +214,7 @@ export function StudioBottomDock({ onSendToAgent }: StudioBottomDockProps) {
             }`}
           >
             <Images className="h-3 w-3" strokeWidth={1.6} />
-            <span>Blender 渲染与 QA 画廊</span>
+            <span>渲染画廊</span>
             <span className="rounded bg-white/[0.06] px-1 font-mono text-[9.5px] tabular-nums text-zinc-400">
               {renders.length}
             </span>

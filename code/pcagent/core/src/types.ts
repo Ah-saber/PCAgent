@@ -555,6 +555,7 @@ export type WorkbenchTabKey = "compute" | "calibrate" | "assets" | "runs" | "vie
 
 export type WorkbenchCommandAction =
   | "open_workbench"
+  | "edit_scene"
   | "show_studio"
   | "load_scene"
   | "focus_object"
@@ -572,6 +573,7 @@ export type WorkbenchCommandAction =
 
 export interface StudioSelectionChip {
   id: string;
+  nodeId?: string;
   label: string;
   kind: "object" | "box_select" | "render" | "rollout";
   objectName?: string;
@@ -579,8 +581,28 @@ export interface StudioSelectionChip {
   contextPrompt?: string;
 }
 
+export interface StudioObjectEdit {
+  target: string;
+  name?: string;
+  color?: string;
+  roughness?: number;
+  metalness?: number;
+  opacity?: number;
+  intensity?: number;
+  position?: [number, number, number];
+  rotation?: [number, number, number];
+  scale?: [number, number, number];
+}
+
+export interface StudioEditRequest {
+  id: string;
+  expiresAt: number;
+  edits: StudioObjectEdit[];
+}
+
 export interface WorkbenchCommandEvent {
   seq: number;
+  sceneEdit?: StudioEditRequest;
   timestamp: string;
   action: WorkbenchCommandAction;
   tab?: WorkbenchTabKey;

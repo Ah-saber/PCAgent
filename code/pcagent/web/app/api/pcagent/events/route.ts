@@ -66,6 +66,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
+      editResult?: { id: string; error?: string };
       action?: WorkbenchCommandAction;
       tab?: WorkbenchTabKey;
       runId?: string;
@@ -75,7 +76,12 @@ export async function POST(request: Request) {
       showVideo?: boolean;
       message?: string;
     };
-    if (!body.action) {
+    if (body.editResult && typeof body.editResult.id === "string") {
+      const { id, error } = body.editResult;
+      const ok = getPcagentRuntime().workbenchBus.finishSceneEdit(id, error?.slice(0, 256));
+      return NextResponse.json({ ok }, { status: ok ? 200 : 409 });
+    }
+    if (!body.action || body.action === "edit_scene") {
       return NextResponse.json({ error: "action is required" }, { status: 400 });
     }
     const rt = getPcagentRuntime();

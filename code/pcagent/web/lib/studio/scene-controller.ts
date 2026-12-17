@@ -93,7 +93,7 @@ export interface StudioSceneControllerOptions {
     previous?: StudioTransformPatch,
   ) => void;
   onTimelineUpdate?: (patch: Partial<StudioTimelineState>) => void;
-  onMeshStats?: (nodeId: string, stats: { vertices: number; faces: number }) => void;
+  onMeshStats?: (nodeId: string, stats: { vertices: number; faces: number }, material?: StudioMaterialProps) => void;
   onStatus?: (message: string | null) => void;
 }
 
@@ -135,8 +135,29 @@ interface CameraAnimation {
   durationMs: number;
 }
 
+function createStudioBackdrop(): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 512;
+  const ctx = canvas.getContext("2d")!;
+  const gradient = ctx.createRadialGradient(174, 200, 0, 242, 255, 370);
+  gradient.addColorStop(0, "#93a7b8");
+  gradient.addColorStop(0.5, "#526271");
+  gradient.addColorStop(1, "#25252c");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 512, 512);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
 const DEFAULT_CAMERA_POS = new THREE.Vector3(2.4, 1.8, 3.0);
 const DEFAULT_CAMERA_TARGET = new THREE.Vector3(0, 0.35, 0);
+
+const DEFAULT_LIGHT_SIZE = 0.11;
+const DEFAULT_POINT_DISTANCE = 24;
+const DEFAULT_POINT_DECAY = 1.5;
+const DEFAULT_SPOT_DISTANCE = 30;
+const DEFAULT_SPOT_DECAY = 1.4;
 
 const ROLLOUT_PALETTE = [
   0xdda849, 0x277da8, 0xa061a8, 0x409c7d, 0xda715e, 0x758abd,
@@ -292,6 +313,11 @@ function computeObjectMeshStats(root: THREE.Object3D): { vertices: number; faces
   return { vertices, faces };
 }
 
+// Ignore the support plane and collider when picking, outlining or framing the subject.
+function modelSubject(entry: ManagedNodeEntry): THREE.Object3D {
+  return entry.object.getObjectByName("NedoCloth") ?? entry.object.getObjectByName("HeroAsset") ?? entry.object;
+}
+
 function findOwningNodeId(obj: THREE.Object3D | null): string | null {
   let curr: THREE.Object3D | null = obj;
   while (curr) {
@@ -352,6 +378,10 @@ export class StudioSceneController {
   private lastTransformEndMs = 0;
 
   private cameraAnim: CameraAnimation | null = null;
+  private dirty = true;
+  private readonly invalidate = () => { this.dirty = true; };
+
+  private readonly studioBackdrop = createStudioBackdrop();
   private composerFailed = false;
 
   constructor(options: StudioSceneControllerOptions) {
@@ -382,6 +412,8 @@ export class StudioSceneController {
       powerPreference: "high-performance",
       preserveDrawingBuffer: false,
     });
+    this.container.addEventListener("pointermove", this.invalidate);
+    this.container.addEventListener("pointerleave", this.invalidate);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
     this.renderer.domElement.style.width = "100%";
@@ -391,7 +423,7 @@ export class StudioSceneController {
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.container.appendChild(this.renderer.domElement);
 
@@ -433,6 +465,7 @@ export class StudioSceneController {
 
     // OrbitControls with damping
     this.orbitControls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.orbitControls.addEventListener("change", this.invalidate);
     this.orbitControls.enableDamping = true;
     this.orbitControls.dampingFactor = 0.08;
     this.orbitControls.target.copy(DEFAULT_CAMERA_TARGET);
@@ -450,6 +483,7 @@ export class StudioSceneController {
     this.transformHelper.userData.isStudioSystem = true;
     this.scene.add(this.transformHelper);
 
+    this.transformControls.addEventListener("change", this.invalidate);
     this.transformControls.addEventListener("dragging-changed", (event) => {
       const dragging = Boolean(event.value);
       this.orbitControls.enabled = !dragging;
@@ -519,23 +553,15 @@ export class StudioSceneController {
     this.outputPass = new OutputPass();
     this.composer.addPass(this.outputPass);
 
-    // ViewportGizmo (three-viewport-gizmo@2.2.0: type is "cube")
+    // Axis handle stays out of the selection toolbar.
     try {
       const gizmo = new ViewportGizmo(this.camera, this.renderer, {
         container: this.container,
-        type: "cube",
-        size: 96,
+        type: "sphere",
+        size: 72,
         placement: "bottom-right",
-        offset: { right: 14, bottom: 14 },
-        background: { enabled: true, color: 0x18181c, opacity: 0.72 },
-        corners: { color: 0x2a2d38, hover: { color: 0x4f8cff } },
-        edges: { color: 0x262934, hover: { color: 0x4f8cff } },
-        right: { color: 0x232630, labelColor: 0xff6b6b, hover: { color: 0x353948 } },
-        left: { color: 0x232630, labelColor: 0x9ca3af, hover: { color: 0x353948 } },
-        top: { color: 0x232630, labelColor: 0x4ade80, hover: { color: 0x353948 } },
-        bottom: { color: 0x232630, labelColor: 0x9ca3af, hover: { color: 0x353948 } },
-        front: { color: 0x232630, labelColor: 0x60a5fa, hover: { color: 0x353948 } },
-        back: { color: 0x232630, labelColor: 0x9ca3af, hover: { color: 0x353948 } },
+        offset: { right: 12, bottom: 12 },
+        background: { enabled: true, color: 0x171719, opacity: 0.65 },
       });
       gizmo.attachControls(
         this.orbitControls as unknown as Parameters<ViewportGizmo["attachControls"]>[0],
@@ -574,12 +600,24 @@ export class StudioSceneController {
 
   private handleResize(): void {
     if (this.disposed) return;
-    const width = Math.max(1, this.container.clientWidth);
-    const height = Math.max(1, this.container.clientHeight);
-    if (width <= 0 || height <= 0) return;
+    const { clientWidth: width, clientHeight: height } = this.container;
+    if (!width || !height) return;
+    this.invalidate();
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.camera.aspect = width / height;
+    // Use the same limiting axis as focusObject when the inspector narrows the canvas.
+    const aspect = width / height;
+    const ratio = Math.min(1, this.camera.aspect) / Math.min(1, aspect);
+    if (ratio !== 1) {
+      const adjust = (position: THREE.Vector3, target: THREE.Vector3) =>
+        position.sub(target).multiplyScalar(ratio).add(target);
+      adjust(this.camera.position, this.orbitControls.target);
+      if (this.cameraAnim) {
+        adjust(this.cameraAnim.startPos, this.cameraAnim.startTarget);
+        adjust(this.cameraAnim.endPos, this.cameraAnim.endTarget);
+      }
+    }
+    this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
 
     this.renderer.setPixelRatio(dpr);
@@ -619,19 +657,23 @@ export class StudioSceneController {
 
   private applySyncState(state: StudioSceneSyncState): void {
     if (this.disposed) return;
+    const previous = this.latestState;
     this.latestState = state;
-
-    // Background & grid
-    try {
-      const bg = new THREE.Color(state.background || "#131419");
-      if (!(this.scene.background instanceof THREE.Color) || !this.scene.background.equals(bg)) {
-        this.scene.background = bg;
-      }
-    } catch {
-      // Ignore invalid temporary color input
+    this.invalidate();
+    // Playback updates geometry, without reapplying every material, light and gizmo.
+    if (previous && state.nodes === previous.nodes && state.selectedIds === previous.selectedIds &&
+        state.tool === previous.tool && state.mode === previous.mode &&
+        state.showGrid === previous.showGrid && state.wireframeAll === previous.wireframeAll &&
+        state.background === previous.background) {
+      this.syncTimeline(state);
+      return;
     }
-    this.gridHelper.visible = state.showGrid;
-    this.shadowGround.visible = state.showGrid;
+    if (previous?.background !== state.background) {
+      this.scene.background = state.background === "#424855"
+        ? this.studioBackdrop : new THREE.Color(state.background);
+    }
+    this.gridHelper.visible = state.showGrid && state.mode === "edit";
+    this.shadowGround.visible = true;
 
     // 1. Remove deleted nodes
     const incomingIds = new Set(state.nodes.map((n) => n.id));
@@ -679,10 +721,10 @@ export class StudioSceneController {
     for (const sid of state.selectedIds) {
       const entry = this.nodeEntries.get(sid);
       if (!entry || !entry.object.visible) continue;
-      if (state.mode === "preview" && (entry.kind === "light" || entry.kind === "camera")) {
+      if (state.mode === "preview") {
         continue;
       }
-      outlined.push(entry.object);
+      outlined.push(modelSubject(entry));
     }
     this.outlinePass.selectedObjects = outlined;
 
@@ -704,11 +746,19 @@ export class StudioSceneController {
       this.transformControls.detach();
     }
 
-    // 5. Sync timeline scrub frame to any loaded rollout matching activeRunId
+    this.syncTimeline(state);
+  }
+
+  private syncTimeline(state: StudioSceneSyncState): void {
     for (const entry of this.nodeEntries.values()) {
-      if (!entry.rollout) continue;
-      const isActive =
-        !state.timeline.activeRunId || state.timeline.activeRunId === entry.rollout.runId;
+      if (!entry.rollout || !entry.object.visible) continue;
+      const isActive = state.timeline.activeRunId === entry.rollout.runId;
+      if (isActive && state.timeline.totalFrames !== entry.rollout.data.returnedFrames) {
+        this.callbacks.onTimelineUpdate?.({
+          totalFrames: entry.rollout.data.returnedFrames,
+          dt: entry.rollout.data.dt || 1 / 30,
+        });
+      }
       if (isActive && entry.rollout.currentFrame !== state.timeline.frame) {
         this.applyRolloutFrame(entry.rollout, state.timeline.frame);
       }
@@ -778,7 +828,14 @@ export class StudioSceneController {
         group.add(light);
         group.add(light.target);
       } else if (lightType === "spot") {
-        const light = new THREE.SpotLight(color, intensity * 6, 30, Math.PI / 5, 0.35, 1.4);
+        const light = new THREE.SpotLight(
+          color,
+          intensity * 6,
+          node.light?.distance ?? DEFAULT_SPOT_DISTANCE,
+          Math.PI / 5,
+          0.35,
+          node.light?.decay ?? DEFAULT_SPOT_DECAY,
+        );
         light.castShadow = true;
         light.shadow.mapSize.set(1024, 1024);
         light.shadow.bias = -0.0005;
@@ -786,7 +843,12 @@ export class StudioSceneController {
         group.add(light);
         group.add(light.target);
       } else {
-        const light = new THREE.PointLight(color, intensity * 4, 24, 1.5);
+        const light = new THREE.PointLight(
+          color,
+          intensity * 4,
+          node.light?.distance ?? DEFAULT_POINT_DISTANCE,
+          node.light?.decay ?? DEFAULT_POINT_DECAY,
+        );
         group.add(light);
       }
 
@@ -796,7 +858,7 @@ export class StudioSceneController {
       helperGroup.userData.studioIgnoreVertexStats = true;
 
       const bulb = new THREE.Mesh(
-        new THREE.SphereGeometry(0.11, 16, 12),
+        new THREE.SphereGeometry(DEFAULT_LIGHT_SIZE, 16, 12),
         new THREE.MeshBasicMaterial({ color }),
       );
       bulb.userData.excludeFromExport = true;
@@ -904,13 +966,19 @@ export class StudioSceneController {
         } else if (child instanceof THREE.SpotLight) {
           child.color.set(colorHex);
           child.intensity = intensity * 6;
+          child.distance = Math.max(1, node.light?.distance ?? DEFAULT_SPOT_DISTANCE);
+          child.decay = Math.max(0, node.light?.decay ?? DEFAULT_SPOT_DECAY);
         } else if (child instanceof THREE.PointLight) {
           child.color.set(colorHex);
           child.intensity = intensity * 4;
+          child.distance = Math.max(1, node.light?.distance ?? DEFAULT_POINT_DISTANCE);
+          child.decay = Math.max(0, node.light?.decay ?? DEFAULT_POINT_DECAY);
         }
       }
       if (entry.lightHelper) {
         entry.lightHelper.visible = state.mode === "edit";
+        const size = Math.max(0.02, node.light?.size ?? DEFAULT_LIGHT_SIZE);
+        entry.lightHelper.scale.setScalar(size / DEFAULT_LIGHT_SIZE);
         entry.lightHelper.traverse((c) => {
           if ((c as THREE.Mesh).isMesh) {
             const bm = (c as THREE.Mesh).material as THREE.MeshBasicMaterial;
@@ -995,21 +1063,28 @@ export class StudioSceneController {
     root: THREE.Object3D,
     matProps: StudioMaterialProps | undefined,
     wireframeAll: boolean,
-  ): void {
+  ): StudioMaterialProps | undefined {
+    const surfaces = new Set<THREE.MeshStandardMaterial>();
     root.traverse((child) => {
-      if (!(child as THREE.Mesh).isMesh) return;
-      const mesh = child as THREE.Mesh;
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      if (!(child instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
       for (const m of mats) {
-        if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial) {
-          if (matProps) {
-            this.applyMaterialProps(m, matProps, wireframeAll);
-          } else {
-            m.wireframe = wireframeAll;
+        if (m instanceof THREE.MeshStandardMaterial) {
+          if (child.name !== "NedoCollider" && child.name !== "StudioFloor") {
+            surfaces.add(m);
+            if (matProps) this.applyMaterialProps(m, matProps, wireframeAll);
           }
+          m.wireframe = wireframeAll || (surfaces.has(m) && Boolean(matProps?.wireframe));
         }
       }
     });
+    // A single PBR surface can be edited without flattening a multi-material asset.
+    if (surfaces.size !== 1) return;
+    const [m] = surfaces;
+    return {
+      color: "#" + m.color.getHexString(), roughness: m.roughness, metalness: m.metalness,
+      opacity: m.opacity, doubleSide: m.side === THREE.DoubleSide, wireframe: matProps?.wireframe ?? false,
+    };
   }
 
   private loadGlbForEntry(
@@ -1046,12 +1121,14 @@ export class StudioSceneController {
         entry.loadedSourceUrl = sourceUrl;
         entry.loadingSourceUrl = undefined;
 
-        this.applyWireframeAndMaterialOverride(model, matProps, wireframeAll);
+        const material = this.applyWireframeAndMaterialOverride(model, matProps, wireframeAll);
         const stats = computeObjectMeshStats(entry.object);
         entry.meshStatsReported = true;
-        this.callbacks.onMeshStats?.(entry.nodeId, stats);
+        this.callbacks.onMeshStats?.(entry.nodeId, stats, material);
         this.callbacks.onStatus?.(null);
-        this.focusObject(entry.nodeId);
+        if (entry.object.visible && (!this.latestState?.selectedIds.length || this.latestState.selectedIds.includes(entry.nodeId))) {
+          this.focusObject(entry.nodeId);
+        }
       },
       undefined,
       (err) => {
@@ -1190,14 +1267,11 @@ export class StudioSceneController {
           vertices: data.vertexCount,
           faces: Math.round(data.faces.length / 3),
         });
-        this.callbacks.onTimelineUpdate?.({
-          activeRunId: runId,
-          frame: 0,
-          totalFrames: data.returnedFrames,
-          dt: data.dt || 1 / 30,
-        });
-        this.callbacks.onStatus?.(data.warning ?? null);
-        this.focusObject(entry.nodeId);
+        if (entry.object.visible && this.latestState?.timeline.activeRunId === runId) {
+          this.syncTimeline(this.latestState);
+          this.callbacks.onStatus?.(data.warning ?? null);
+          this.focusObject(entry.nodeId);
+        }
       })
       .catch((err) => {
         if (this.disposed || ac.signal.aborted) return;
@@ -1257,7 +1331,7 @@ export class StudioSceneController {
     for (const entry of this.nodeEntries.values()) {
       if (!entry.object.visible) continue;
       if (mode === "preview" && (entry.kind === "light" || entry.kind === "camera")) continue;
-      pickables.push(entry.object);
+      pickables.push(modelSubject(entry));
     }
 
     const intersections = this.raycaster.intersectObjects(pickables, true);
@@ -1266,7 +1340,7 @@ export class StudioSceneController {
       if (!nodeId) continue;
       const entry = this.nodeEntries.get(nodeId);
       if (!entry) continue;
-      const box = new THREE.Box3().setFromObject(entry.object);
+      const box = new THREE.Box3().setFromObject(modelSubject(entry));
       const min: Vec3Tuple = box.isEmpty()
         ? [hit.point.x, hit.point.y, hit.point.z]
         : [round3(box.min.x), round3(box.min.y), round3(box.min.z)];
@@ -1302,7 +1376,7 @@ export class StudioSceneController {
         nodeId: entry.nodeId,
         name: entry.object.name || entry.nodeId,
         kind: entry.kind,
-        object: entry.object,
+        object: modelSubject(entry),
       });
     }
 
@@ -1542,10 +1616,8 @@ export class StudioSceneController {
       const entry = this.nodeEntries.get(id);
       if (!entry) continue;
       entry.object.updateWorldMatrix(true, true);
-      const b = new THREE.Box3().setFromObject(entry.object);
-      if (!b.isEmpty()) {
-        box.union(b);
-      }
+      const subject = entry.rollout?.clothMesh ?? modelSubject(entry);
+      box.expandByObject(subject, true);
     }
 
     if (box.isEmpty()) {
@@ -1558,11 +1630,17 @@ export class StudioSceneController {
     box.getCenter(center);
     box.getSize(size);
 
-    const radius = Math.max(size.length() * 0.5, 0.35);
+    const radius = Math.max(size.length() * 0.5, 0.05);
     const halfFovRad = THREE.MathUtils.degToRad(this.camera.fov * 0.5);
-    const distance = Math.max(0.75, Math.min(60, (radius / Math.sin(halfFovRad)) * 1.15));
+    const limitingFov = Math.atan(Math.tan(halfFovRad) * Math.min(1, this.camera.aspect));
+    const distance = THREE.MathUtils.clamp(radius / Math.sin(limitingFov) * 1.03, 0.16, 100);
 
     const viewDir = new THREE.Vector3().subVectors(this.camera.position, this.orbitControls.target);
+    const focused = targetIds.length === 1 ? this.nodeEntries.get(targetIds[0]) : undefined;
+    if (focused?.object.getObjectByName("NedoCloth")) {
+      // Frame the fabric face-on, independently of the simulation ground extent.
+      viewDir.set(-0.72, 0.32, 1).applyQuaternion(focused.object.quaternion);
+    }
     if (viewDir.lengthSq() < 1e-6) {
       viewDir.set(0.58, 0.42, 0.7);
     }
@@ -1578,7 +1656,7 @@ export class StudioSceneController {
 
   public setCameraPreset(preset: "perspective" | "front" | "top" | "right"): void {
     const target = this.orbitControls.target.clone();
-    const dist = Math.max(1.4, this.camera.position.distanceTo(target));
+    const dist = Math.max(0.16, this.camera.position.distanceTo(target));
     const dir = new THREE.Vector3();
 
     switch (preset) {
@@ -1649,6 +1727,7 @@ export class StudioSceneController {
     const deltaMs = Math.min(100, Math.max(0, now - this.lastTickMs));
     this.lastTickMs = now;
 
+    if (this.latestState?.mode === "code" || document.hidden) return;
     // Smooth camera preset / focus transition
     if (this.cameraAnim) {
       const t = Math.min(1, (now - this.cameraAnim.startTime) / this.cameraAnim.durationMs);
@@ -1689,7 +1768,10 @@ export class StudioSceneController {
     }
 
     this.orbitControls.update();
-    this.renderOnce(true);
+    if (this.dirty || this.cameraAnim || this.viewportGizmo?.animating) {
+      this.dirty = false;
+      this.renderOnce(true);
+    }
   };
 
   public dispose(): void {
@@ -1697,6 +1779,9 @@ export class StudioSceneController {
     this.disposed = true;
 
     cancelAnimationFrame(this.rafId);
+    this.container.removeEventListener("pointermove", this.invalidate);
+    this.container.removeEventListener("pointerleave", this.invalidate);
+    this.studioBackdrop.dispose();
 
     for (const ac of this.abortControllers) {
       ac.abort();

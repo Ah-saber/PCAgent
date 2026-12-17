@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BoxSelect,
+  Camera,
   Crosshair,
   MoveUpRight,
   Paperclip,
@@ -12,6 +13,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { selectionChip } from "@/lib/studio/selection-context";
 import type { StudioSelectionChip } from "../../../core/src/types";
 import {
   useStudioStore,
@@ -54,44 +56,6 @@ function isEditableElement(target: EventTarget | null): boolean {
   return Boolean(target.closest("[contenteditable='true']"));
 }
 
-function buildObjectChip(
-  node: StudioSceneNode,
-  pickPoint?: [number, number, number],
-): StudioSelectionChip {
-  const details: string[] = [
-    `Object: ${node.name} (kind=${node.kind})`,
-    `Position: ${fmtVec3(node.position)}`,
-    `RotationDeg: ${fmtVec3(node.rotation)}`,
-    `Scale: ${fmtVec3(node.scale)}`,
-  ];
-  if (pickPoint) details.push(`ClickedPoint: ${fmtVec3(pickPoint)}`);
-  if (node.material) {
-    details.push(
-      `Material: color=${node.material.color}, roughness=${node.material.roughness.toFixed(2)}, metalness=${node.material.metalness.toFixed(2)}, opacity=${node.material.opacity.toFixed(2)}`,
-    );
-  }
-  if (node.light) {
-    details.push(
-      `Light: type=${node.light.lightType}, color=${node.light.color}, intensity=${node.light.intensity.toFixed(2)}`,
-    );
-  }
-  if (node.runId) details.push(`NeDO runId=${node.runId}`);
-  if (node.modelId) details.push(`PhysicalModelIR modelId=${node.modelId}`);
-  if (node.sourcePath) details.push(`SourcePath=${node.sourcePath}`);
-  if (node.meshStats) {
-    details.push(`Mesh: ${node.meshStats.vertices} verts / ${node.meshStats.faces} faces`);
-  }
-
-  return {
-    id: `chip_obj_${node.id}_${Date.now()}`,
-    label: node.name,
-    kind: node.kind === "nedo_rollout" ? "rollout" : "object",
-    objectName: node.name,
-    summary: `pos ${fmtVec3(node.position)}`,
-    contextPrompt: details.join(" | "),
-  };
-}
-
 function buildMarqueeChips(
   hits: FrustumHitResult[],
   rect: NormalizedScreenRect,
@@ -99,54 +63,31 @@ function buildMarqueeChips(
   nodesById: Map<string, StudioSceneNode>,
 ): StudioSelectionChip[] {
   const norm = normalizeScreenRect(rect);
-  const rectSummary = `ViewportBox[(${norm.x0.toFixed(2)},${norm.y0.toFixed(2)})->(${norm.x1.toFixed(2)},${norm.y1.toFixed(2)})]`;
-
-  if (hits.length === 0) {
-    return [
-      {
-        id: `chip_box_region_${Date.now()}`,
-        label: "视口框选区域",
-        kind: "box_select",
-        summary: arrows.length > 0 ? `${arrows.length} 处箭头标注` : rectSummary,
-        contextPrompt: `${rectSummary} | No direct mesh hit (viewport background/lighting region) | Arrows=${arrows.length}`,
-      },
-    ];
+  const region = `框选范围从视口左上角起算，横向 ${Math.round(norm.x0 * 100)}%–${Math.round(norm.x1 * 100)}%，纵向 ${Math.round(norm.y0 * 100)}%–${Math.round(norm.y1 * 100)}%`;
+  const note = arrows.length ? `图中有 ${arrows.length} 处箭头标注` : "";
+  if (!hits.length) {
+    return [{
+      id: `chip_box_region_${Date.now()}`, kind: "box_select", label: "视口区域",
+      summary: "框内未识别到独立网格", contextPrompt: [region, note].filter(Boolean).join("。"),
+    }];
   }
-
-  return hits.map((hit, idx) => {
+  return hits.map((hit, index) => {
     const node = nodesById.get(hit.nodeId);
-    const parts: string[] = [
-      `BoxSelected: ${hit.name} (kind=${hit.kind})`,
-      rectSummary,
-      `ObjectBBox: min=${fmtVec3(hit.bboxMin)}, max=${fmtVec3(hit.bboxMax)}`,
+    const details = [
+      node && selectionChip(node).contextPrompt,
+      !index && region,
+      !index && note,
+      `对象的三维范围 ${fmtVec3(hit.bboxMin)} 至 ${fmtVec3(hit.bboxMax)}`,
+      hit.matchedBboxMin && hit.matchedBboxMax &&
+        `框内部分的三维范围 ${fmtVec3(hit.matchedBboxMin)} 至 ${fmtVec3(hit.matchedBboxMax)}`,
     ];
-    if (hit.matchedVertices !== undefined && hit.totalVertices !== undefined) {
-      parts.push(`MatchedVertices: ${hit.matchedVertices}/${hit.totalVertices}`);
-    }
-    if (hit.matchedBboxMin && hit.matchedBboxMax) {
-      parts.push(
-        `MatchedSubRegion3D: min=${fmtVec3(hit.matchedBboxMin)}, max=${fmtVec3(hit.matchedBboxMax)}`,
-      );
-    }
-    if (node?.runId) parts.push(`NeDO runId=${node.runId}`);
-    if (node?.modelId) parts.push(`modelId=${node.modelId}`);
-    if (arrows.length > 0) parts.push(`AnnotationArrows=${arrows.length}`);
-
-    const summary =
-      hit.matchedVertices !== undefined && hit.totalVertices !== undefined && hit.matchedVertices > 0
-        ? `${hit.matchedVertices}/${hit.totalVertices} verts`
-        : `${hit.kind}`;
-
     return {
-      id: `chip_box_${hit.nodeId}_${Date.now()}_${idx}`,
-      label:
-        hit.matchedVertices !== undefined && hit.matchedVertices > 0
-          ? `${hit.name} (${hit.matchedVertices}v)`
-          : hit.name,
-      kind: "box_select",
-      objectName: hit.name,
-      summary,
-      contextPrompt: parts.join(" | "),
+      id: `chip_box_${hit.nodeId}_${Date.now()}`,
+      label: hit.name, nodeId: hit.nodeId, kind: "box_select", objectName: hit.name,
+      summary: hit.matchedVertices && hit.totalVertices
+        ? `框选的 ${node?.primitiveType ?? hit.kind} 对象，共 ${hit.totalVertices} 个顶点，框内有 ${hit.matchedVertices} 个`
+        : `框选的 ${node?.primitiveType ?? hit.kind} 对象`,
+      contextPrompt: details.filter(Boolean).join("。"),
     };
   });
 }
@@ -177,12 +118,12 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
   const mode = useStudioStore((s) => s.mode);
   const nodes = useStudioStore((s) => s.nodes);
   const selectedIds = useStudioStore((s) => s.selectedIds);
-  const statusBanner = useStudioStore((s) => s.statusBanner);
 
   const [lastPick, setLastPick] = useState<StudioPickResult | null>(null);
   const [marquee, setMarquee] = useState<MarqueeSession | null>(null);
   const [arrowMode, setArrowMode] = useState(false);
   const [marqueePrompt, setMarqueePrompt] = useState("");
+  const [attachView, setAttachView] = useState(false);
   const [quickEditOpen, setQuickEditOpen] = useState(false);
   const [quickEditPrompt, setQuickEditPrompt] = useState("");
   const [busyCapture, setBusyCapture] = useState(false);
@@ -257,8 +198,8 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
       onTimelineUpdate: (patch) => {
         useStudioStore.getState().setTimelineState(patch);
       },
-      onMeshStats: (nodeId, stats) => {
-        useStudioStore.getState().updateNodeMeshStats(nodeId, stats);
+      onMeshStats: (nodeId, stats, material) => {
+        useStudioStore.getState().updateNodeMeshStats(nodeId, stats, material);
       },
       onStatus: (msg) => {
         useStudioStore.getState().setStatusBanner(msg);
@@ -369,6 +310,7 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
     const onKeyDown = (e: KeyboardEvent) => {
       const store = useStudioStore.getState();
 
+      if (e.defaultPrevented || store.overlayDrawer || store.mode === "code" || e.isComposing) return;
       // Always allow Escape to cancel active marquee even when typing in marquee prompt
       if (e.key === "Escape") {
         if (marquee) {
@@ -391,7 +333,7 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
         return;
       }
 
-      if (isEditableElement(e.target)) return;
+      if (isEditableElement(e.target) || store.mode !== "edit") return;
 
       // Undo / Redo
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
@@ -446,14 +388,15 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
 
   // Click-to-select pointer handlers on canvas host
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (tool === "box_select") return;
+    if (tool === "box_select" || mode !== "edit") return;
     const ctrl = controllerRef.current;
     if (!ctrl || e.target !== ctrl.getDomElement()) return;
+    wrapperRef.current?.focus({ preventScroll: true });
     pointerDownRef.current = { x: e.clientX, y: e.clientY, button: e.button };
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (tool === "box_select") return;
+    if (tool === "box_select" || mode !== "edit") return;
     const down = pointerDownRef.current;
     pointerDownRef.current = null;
     if (!down || down.button !== 0 || e.button !== 0) return;
@@ -596,24 +539,17 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
   // Send single/multi clicked selection to Agent
   const sendSelectedObjects = useCallback(
     async (sendMode: "draft" | "send", customPrompt?: string) => {
-      if (selectedNodes.length === 0 || busyCapture) return;
+      if (selectedNodes.length === 0 || busyCapture || (sendMode === "send" && !customPrompt?.trim())) return;
       setBusyCapture(true);
       try {
-        const file = (await controllerRef.current?.captureAnnotatedCrop(null)) ?? null;
-        const chips = selectedNodes.map((node) =>
-          buildObjectChip(
-            node,
-            lastPick && lastPick.nodeId === node.id ? lastPick.point : undefined,
-          ),
-        );
-        const names = selectedNodes.map((n) => n.name).join(", ");
-        const prompt =
-          customPrompt !== undefined
-            ? customPrompt.trim()
-            : sendMode === "send"
-              ? `请查看并优化当前选中的 3D 对象：${names}`
-              : "";
-
+        const file = (sendMode === "draft" || attachView)
+          ? await controllerRef.current?.captureAnnotatedCrop(null) : null;
+        const chips = selectedNodes.map((node) => {
+          const chip = selectionChip(node);
+          if (lastPick?.nodeId === node.id) chip.contextPrompt += `。点击位置 ${fmtVec3(lastPick.point)}`;
+          return chip;
+        });
+        const prompt = customPrompt?.trim() ?? "";
         onSendSelectionToAgent({
           prompt,
           images: file ? [file] : undefined,
@@ -626,7 +562,7 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
         setBusyCapture(false);
       }
     },
-    [selectedNodes, lastPick, busyCapture, onSendSelectionToAgent],
+    [selectedNodes, lastPick, busyCapture, attachView, onSendSelectionToAgent],
   );
 
   // Send marquee box-selection + arrows + crop PNG to Agent
@@ -639,10 +575,7 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
           (await controllerRef.current?.captureAnnotatedCrop(marquee.rect, marquee.arrows)) ?? null;
         const chips = buildMarqueeChips(marquee.hits, marquee.rect, marquee.arrows, nodesById);
         const trimmed = marqueePrompt.trim();
-        const fallbackPrompt =
-          marquee.hits.length > 0
-            ? `请修改框选的 3D 区域（${marquee.hits.map((h) => h.name).join(", ")}）`
-            : "请分析并修改我框选的视口 3D 区域";
+        const fallbackPrompt = "请解释图中框选的内容，并说明它在当前场景中的作用。";
 
         onSendSelectionToAgent({
           prompt: trimmed || (sendMode === "send" ? fallbackPrompt : ""),
@@ -662,24 +595,26 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
   const popoverStyle = useMemo<React.CSSProperties>(() => {
     if (!marquee || marquee.phase !== "locked") return {};
     const norm = normalizeScreenRect(marquee.rect);
-    const popW = 340;
-    const popH = 225;
     const pad = 12;
-
-    const rightX = norm.x1 * viewportSize.width + 12;
-    const leftX = norm.x0 * viewportSize.width - popW - 12;
-    let left = rightX;
-    if (rightX + popW + pad > viewportSize.width) {
-      left = leftX >= pad ? leftX : Math.max(pad, viewportSize.width - popW - pad);
+    const { width: w, height: h } = viewportSize;
+    const width = Math.min(340, w - 2 * pad);
+    const right = norm.x1 * w + pad;
+    const left = norm.x0 * w - width - pad;
+    if (right + width + pad <= w || left >= pad) {
+      const top = Math.max(pad, Math.min(norm.y0 * h, h - 220 - pad));
+      return { width, left: right + width + pad <= w ? right : left, top, maxHeight: h - top - pad };
     }
-
-    let top = norm.y0 * viewportSize.height;
-    if (top + popH + pad > viewportSize.height) {
-      top = Math.max(pad, viewportSize.height - popH - pad);
-    }
-    top = Math.max(pad, top);
-
-    return { left, top, width: Math.min(popW, Math.max(240, viewportSize.width - pad * 2)) };
+    // In a narrow viewport anchor above or below, keeping the selected area visible.
+    const center = (norm.x0 + norm.x1) * w / 2;
+    const above = norm.y0 * h;
+    const below = (1 - norm.y1) * h;
+    const space = Math.max(above, below);
+    const offset = space >= 195 ? h - space + pad : pad;
+    return {
+      width, left: Math.max(pad, Math.min(center - width / 2, w - width - pad)),
+      maxHeight: h - offset - pad,
+      ...(above > below ? { bottom: offset } : { top: offset }),
+    };
   }, [marquee, viewportSize]);
 
   const normMarqueeRect = marquee ? normalizeScreenRect(marquee.rect) : null;
@@ -688,41 +623,28 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
   return (
     <div
       ref={wrapperRef}
-      className="relative h-full w-full overflow-hidden select-none bg-[#131419]"
+      tabIndex={-1}
+      aria-label="3D 视口"
+      onDoubleClick={(e) => {
+        const ctrl = controllerRef.current;
+        if (!ctrl || e.target !== ctrl.getDomElement()) return;
+        const hit = ctrl.pickAtClientPoint(e.clientX, e.clientY);
+        if (hit) ctrl.focusObject(hit.nodeId);
+      }}
+      className="relative h-full w-full overflow-hidden select-none outline-none"
       onPointerDown={handleCanvasPointerDown}
       onPointerUp={handleCanvasPointerUp}
     >
       {/* WebGL Canvas + ViewportGizmo host */}
       <div ref={canvasHostRef} className="relative h-full w-full" />
 
-      {/* Top-center status banner or box-select guidance pill */}
-      {(statusBanner || tool === "box_select") && (
-        <div className="pointer-events-none absolute top-3 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5">
-          {tool === "box_select" && (
-            <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-[#4f8cff]/40 bg-[#141926]/90 px-3 py-1 text-xs text-blue-100 shadow-lg backdrop-blur-md">
-              <BoxSelect className="h-3.5 w-3.5 text-[#4f8cff]" />
-              <span>
-                {marquee?.phase === "locked"
-                  ? arrowMode
-                    ? "箭头标注模式：在画面上拖拽添加指向箭头"
-                    : "已锁定框选区域：填写指令发给 Agent，或重新框选"
-                  : "框选模式：拖拽框选 3D 区域，释放后可直接标注并发送给 Agent"}
-              </span>
-              <button
-                type="button"
-                onClick={cancelMarquee}
-                className="ml-1 rounded-full p-0.5 text-slate-300 transition hover:bg-white/10 hover:text-white"
-                title="退出框选 (Esc)"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-          {statusBanner && (
-            <div className="rounded-full border border-white/10 bg-[#18181c]/85 px-3 py-1 text-xs text-slate-200 shadow-lg backdrop-blur-md">
-              {statusBanner}
-            </div>
-          )}
+      {tool === "box_select" && (
+        <div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex justify-center">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-white/10 bg-[#222]/95 px-3 py-1.5 text-xs text-white shadow-lg">
+            <BoxSelect size={14} />
+            <span>{marquee?.phase !== "locked" ? "拖动框选，向 Agent 提问" : arrowMode ? "拖动添加箭头" : "已框选，可拖动重新选择"}</span>
+            <button type="button" onClick={cancelMarquee} title="退出框选 (Esc)"><X size={14} /></button>
+          </div>
         </div>
       )}
 
@@ -817,26 +739,26 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
       {marquee?.phase === "locked" && (
         <div
           style={popoverStyle}
-          className="absolute z-30 flex flex-col gap-2.5 rounded-xl border border-white/15 bg-[#18181c]/92 p-3 text-xs text-slate-100 shadow-2xl backdrop-blur-xl"
+          className="absolute z-30 flex max-h-[calc(100%-24px)] flex-col gap-2.5 overflow-y-auto rounded-xl border border-white/15 bg-[#18181c]/92 p-3 text-xs text-slate-100 shadow-2xl backdrop-blur-xl"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <div className="flex items-start justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               {marquee.hits.length > 0 ? (
                 marquee.hits.map((hit) => (
                   <span
                     key={hit.nodeId}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#4f8cff]/40 bg-[#4f8cff]/15 px-1.5 py-0.5 font-mono text-[11px] text-blue-200"
+                    className="inline-flex max-w-full items-center gap-1 rounded-md border border-[#4f8cff]/40 bg-[#4f8cff]/15 px-1.5 py-0.5 font-mono text-[11px] text-blue-200"
                     title={
                       hit.matchedBboxMin && hit.matchedBboxMax
-                        ? `Sub-region 3D: ${fmtVec3(hit.matchedBboxMin)} .. ${fmtVec3(hit.matchedBboxMax)}`
-                        : `BBox: ${fmtVec3(hit.bboxMin)} .. ${fmtVec3(hit.bboxMax)}`
+                        ? `框内三维范围 ${fmtVec3(hit.matchedBboxMin)} .. ${fmtVec3(hit.matchedBboxMax)}`
+                        : `对象三维范围 ${fmtVec3(hit.bboxMin)} .. ${fmtVec3(hit.bboxMax)}`
                     }
                   >
-                    <span>↳ {hit.name}</span>
+                    <span className="max-w-40 truncate" title={nodesById.get(hit.nodeId)?.sourcePath}>↳ {hit.name}</span>
                     {hit.matchedVertices !== undefined && hit.matchedVertices > 0 && (
-                      <span className="text-[10px] text-blue-300/80">
-                        ({hit.matchedVertices} verts)
+                      <span className="shrink-0 text-[10px] text-blue-300/80">
+                        {hit.matchedVertices} 顶点
                       </span>
                     )}
                   </span>
@@ -857,19 +779,11 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
             </button>
           </div>
 
-          {/* Sub-region 3D coordinate readout for cloth/mesh partial hits */}
-          {marquee.hits.some((h) => h.matchedBboxMin && h.matchedBboxMax) && (
-            <div className="rounded-md border border-white/8 bg-black/30 px-2 py-1 font-mono text-[10px] text-slate-400">
-              {marquee.hits
-                .filter((h) => h.matchedBboxMin && h.matchedBboxMax)
-                .slice(0, 2)
-                .map((h) => (
-                  <div key={h.nodeId} className="truncate">
-                    {h.name}: {fmtVec3(h.matchedBboxMin!)} → {fmtVec3(h.matchedBboxMax!)}
-                  </div>
-                ))}
-            </div>
-          )}
+          {marquee.hits.slice(0, 2).map(({ nodeId }) => {
+            const node = nodesById.get(nodeId);
+            const path = node?.sourcePath || node?.runId;
+            return path && <div key={nodeId} dir="rtl" title={path} className="truncate text-left text-[11px] text-zinc-400">{path}</div>;
+          })}
 
           {/* Arrow annotation toggle */}
           <div className="flex items-center justify-between gap-2">
@@ -912,23 +826,23 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
             value={marqueePrompt}
             onChange={(e) => setMarqueePrompt(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void sendMarqueeSelection("send");
               }
             }}
-            placeholder="描述想让 Agent 修改什么（如：让这块区域更硬挺/加暖光）..."
+            placeholder="询问框选内容，或描述想做的修改…"
             className="w-full rounded-lg border border-white/12 bg-black/40 px-2.5 py-1.5 text-xs text-white placeholder-slate-400 outline-none transition focus:border-[#4f8cff]"
           />
 
           {/* Actions */}
-          <div className="flex items-center justify-end gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             <button
               type="button"
               onClick={cancelMarquee}
               className="rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-slate-300 transition hover:bg-white/10"
             >
-              取消 (Esc)
+              取消
             </button>
             <button
               type="button"
@@ -937,7 +851,7 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
               className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 text-[11px] font-medium text-slate-100 transition hover:bg-white/15 disabled:opacity-50"
             >
               <Paperclip className="h-3 w-3" />
-              仅填入输入框
+              填入对话
             </button>
             <button
               type="button"
@@ -953,9 +867,9 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
       )}
 
       {/* Spline-style contextual selection pill cleanly floating above bottom camera presets */}
-      {primarySelected && !marquee && (
+      {primarySelected && mode === "edit" && tool !== "box_select" && (
         <div
-          className="absolute bottom-14 left-1/2 z-20 flex max-w-[94%] -translate-x-1/2 flex-col items-center gap-2"
+          className="studio-selection absolute bottom-4 left-1/2 z-20 flex max-w-[94%] -translate-x-1/2 flex-col items-center gap-2"
           onPointerDown={(e) => e.stopPropagation()}
         >
           {quickEditOpen && (
@@ -964,19 +878,29 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
                 e.preventDefault();
                 void sendSelectedObjects("send", quickEditPrompt);
               }}
-              className="flex w-[400px] max-w-[85vw] items-center gap-1.5 rounded-xl border border-[#4f8cff]/40 bg-[#18181c]/95 p-1.5 shadow-2xl backdrop-blur-xl"
+              className="flex w-[400px] max-w-full items-center gap-1.5 rounded-xl border border-[#4f8cff]/40 bg-[#18181c]/95 p-1.5 shadow-2xl backdrop-blur-xl"
             >
               <input
                 ref={quickEditInputRef}
                 type="text"
                 value={quickEditPrompt}
                 onChange={(e) => setQuickEditPrompt(e.target.value)}
-                placeholder={`输入对 ${primarySelected.name} 的修改指令，回车发送...`}
-                className="flex-1 bg-transparent px-2 py-1 text-xs text-white placeholder-slate-400 outline-none"
+                placeholder={`询问或修改 ${primarySelected.name}…`}
+                className="min-w-0 flex-1 bg-transparent px-2 py-1 text-xs text-white placeholder-slate-400 outline-none"
               />
               <button
+                type="button"
+                title="附加视口截图"
+                aria-pressed={attachView}
+                onClick={() => setAttachView(!attachView)}
+                className="rounded-md p-1.5 text-zinc-400 hover:bg-white/10 aria-pressed:bg-blue-500/20 aria-pressed:text-blue-300"
+              >
+                <Camera size={15} />
+              </button>
+              <button
                 type="submit"
-                disabled={busyCapture}
+                title={attachView ? "发送问题、选中对象与视口截图" : "发送问题和选中对象"}
+                disabled={busyCapture || !quickEditPrompt.trim()}
                 className="inline-flex items-center gap-1 rounded-lg bg-[#4f8cff] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#3d7af5] disabled:opacity-50"
               >
                 <Send className="h-3 w-3" />
@@ -992,16 +916,12 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
             </form>
           )}
 
-          <div className="flex flex-nowrap items-center gap-1.5 whitespace-nowrap rounded-full border border-white/12 bg-[#18181c]/90 px-2.5 py-1 text-xs text-slate-100 shadow-2xl backdrop-blur-md">
-            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#4f8cff]/20 px-2 py-0.5 font-mono text-[11px] text-blue-200">
-              <span>↳ {primarySelected.name}</span>
+          <div className="studio-selection-actions">
+            <span className="inline-flex min-w-0 items-center gap-1">
+              <span className="truncate" title={primarySelected.sourcePath ?? primarySelected.name}>↳ {primarySelected.name}</span>
               {selectedNodes.length > 1 && (
                 <span className="text-[10px] text-blue-300">+{selectedNodes.length - 1}</span>
               )}
-            </span>
-
-            <span className="hidden shrink-0 whitespace-nowrap font-mono text-[10.5px] text-slate-400 lg:inline">
-              {fmtVec3(primarySelected.position)}
             </span>
 
             <span className="h-3.5 w-px shrink-0 bg-white/12" />
@@ -1014,18 +934,18 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
               title="将对象标签与视口截图附加到对话输入框"
             >
               <Paperclip className="h-3 w-3 shrink-0 text-blue-300" />
-              附加到对话
+              <span>附加到对话</span>
             </button>
 
             <button
               type="button"
               disabled={busyCapture}
-              onClick={() => setQuickEditOpen((v) => !v)}
+              onClick={() => { setAttachView(false); setQuickEditOpen((v) => !v); }}
               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#4f8cff]/90 px-2.5 py-0.5 text-[11px] font-medium text-white transition hover:bg-[#4f8cff] disabled:opacity-50"
-              title="输入修改意见并连同视口截图发给 Agent"
+              title="向 Agent 提问或直接修改选中对象"
             >
               <Sparkles className="h-3 w-3 shrink-0" />
-              发给 Agent 修改
+              <span>问 Agent</span>
             </button>
 
             <button
@@ -1035,15 +955,14 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
               title="聚焦选中对象 (F)"
             >
               <Crosshair className="h-3 w-3 shrink-0" />
-              聚焦 (F)
+              <span>聚焦</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Floating Bottom-Left Camera Preset Pills */}
-      <div
-        className="absolute bottom-3.5 left-3.5 z-20 flex items-center gap-0.5 rounded-full border border-white/10 bg-[#18181c]/80 p-1 text-[11px] text-slate-300 shadow-lg backdrop-blur-md"
+      {tool !== "box_select" && <div
+        className="studio-view-presets absolute bottom-3.5 left-3.5 z-20 flex items-center gap-0.5 rounded-full border border-white/10 bg-[#18181c]/80 p-1 text-[11px] text-slate-300 shadow-lg backdrop-blur-md"
         onPointerDown={(e) => e.stopPropagation()}
       >
         {(
@@ -1078,7 +997,7 @@ export function StudioViewport({ onSendSelectionToAgent }: StudioViewportProps) 
             Preview
           </span>
         )}
-      </div>
+      </div>}
     </div>
   );
 }
