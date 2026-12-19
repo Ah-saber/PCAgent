@@ -9,16 +9,36 @@
     2. 技能化（Skill-driven）组织物理计算流程，覆盖典型物理任务类型（参考范围：薄壳/布料、弹性体、流体、弹塑性体）；
     3. 支持从多模态观测出发的物理建模（逆问题）与基于物理模型的仿真预测（正问题）；
     4. 通过建模—仿真闭环完成观测一致性检验、模型校准、未见条件预测与验证报告输出。
-- **当前阶段**: 原型设计与 Demo 实现（阶段一：基于 Pi 的本地 Harness + GUI + NeDO 完整流程）
-- **本次产物**: PCAgent × NeDO 目标 Demo（本地 Web GUI 工作台 + 远程 GPU 接入 + NeDO 技能与工具链 + 预检/推理/渲染/训练完整流程与 3D 交互回放）
-- **资源约束**: Harness 与 GUI 运行在本地（Windows 优先，不部署在 Linux）；物理数值计算运行在远程 Linux + NVIDIA GPU（CUDA 12）服务器；引入的外部开源代码须具备宽松许可证（MIT / Apache-2.0 等），不直接复用无 LICENSE 仓库代码。
+- **当前阶段**: 总体架构升级与跨领域扩展期（已完成基础仿真、参数校准、离线渲染与三维交互工作台闭环，进入下一阶段规划）
+- **本次产物**: 跨领域架构决策与术语对齐（通用力学主引擎、单目视觉到物理建模、医学原生流水线与外部专业软件接入），后续按 PRD 与 issue 流程推进
+- **资源约束**: Harness 与 GUI 运行在本地（Windows 优先，不部署在 Linux）；物理数值计算运行在远程 Linux + NVIDIA GPU（CUDA 12）服务器；PCAgent 仓库内源码、UI、适配器与技能脚本严格遵循宽松许可证（MIT / Apache-2.0 / BSD / ISC），外部进程外运行环境与外挂软件（如非商用学术求解器、GPL 工具或商业 CAE）允许在独立隔离环境中按需调用，但须显式标注许可证与用途限制，不得合入仓库源码。
 
 ## Core Concepts
 
 ### Harness
-- **Definition**: 运行在用户本地的智能体编排与交互底座，负责任务理解、技能调度、会话管理与产物展示。
-- **Boundaries**: 不直接承担重型 GPU 数值计算；通过标准契约向 Compute Target 派发任务。
+- **Definition**: 运行在用户本地的智能体编排与交互底座，承载 `Coordinator Agent`、`Modeling Agent` 与 `Simulation Agent` 三个独立领域智能体，负责会话管理、技能调度、结构化 `Agent Action` 派发与产物展示。
+- **Boundaries**: 不直接承担重型 GPU 数值计算；确定性读写操作直连核心接口，智能体编排操作通过标准契约向 `Compute Target` 派发任务。
 - _Avoid_: 求解器、后端服务
+
+### Coordinator Agent
+- **Definition**: 负责全局任务规划、跨模块协同与闭环决策的主控智能体，统筹建模与仿真之间的串联和异常回退。
+- **Boundaries**: 仅处理跨阶段编排、全局决策与自由开放式指令，不直接替代领域智能体承担细粒度建模或仿真内部迭代。
+- _Avoid_: 聊天机器人、唯一智能体
+
+### Modeling Agent
+- **Definition**: 专责观测驱动物理建模（逆问题）的独立常驻领域智能体，覆盖观测核查、缺失项与先验建议、`Physical Model` 构建校验及 `Calibration` 参数反演验收。
+- **Boundaries**: 产出并验证不可变的 `Physical Model` 版本，按需在子任务中派生临时 Subagent；不承担前向新工况探索与离线美术渲染。
+- _Avoid_: 建模 Subagent、一次性脚本
+
+### Simulation Agent
+- **Definition**: 专责模型驱动物理仿真（正问题）与后处理的独立常驻领域智能体，覆盖算力预检选卡、模型编译与兼容性校验、新工况/轨迹仿真、数值体检排障及离线多视角渲染。
+- **Boundaries**: 读取已发布的 `Physical Model` 执行仿真与诊断，按需在子任务中派生临时 Subagent；不原地篡改上游物理模型或静默放宽先验门控。
+- _Avoid_: 仿真 Subagent、求解器本体
+
+### Agent Action
+- **Definition**: 工作台将智能体专业能力显式封装为图形控件（按钮、表单或上下文动作）的声明式操作单元，具备前置条件校验、结构化参数输入、过程步骤流、原位人机审阅门控与界面状态回写。
+- **Boundaries**: 仅封装需要推理、工具选择、缺失核查或异常排障的领域动作；纯确定性视图切换与单步读写直接调用核心接口，不经过 `Agent Action`。
+- _Avoid_: 快捷提示词、黑盒按钮、聊天指令
 
 ### Compute Target
 - **Definition**: 承担物理计算任务的单一物理 GPU 主机（如一台远程 RTX 5090 服务器），内部可承载多个按 Skill/Solver 隔离的运行环境，负责环境校验、任务运行与产物产出。
@@ -36,8 +56,8 @@
 - _Avoid_: Skill、求解器
 
 ### Solver
-- **Definition**: 运行在 Compute Target 上执行物理数值计算的独立后端（如 NeDO）。
-- **Boundaries**: 接收结构化配置与资产并输出数值指标与物理轨迹，不感知上层界面与对话逻辑。
+- **Definition**: 运行在 Compute Target 上执行物理数值计算的独立后端，以通用力学引擎（如 Newton 及 `SolverNeDO`）为主底座，并与独立版 NeDO、专用医学 PDE 等领域求解器并列。
+- **Boundaries**: 接收结构化配置与资产并输出数值指标与物理轨迹，不感知上层界面与对话逻辑；不强制将非力学专用求解器塞入单一引擎。
 - _Avoid_: Skill、Harness
 
 ### Run
@@ -46,14 +66,14 @@
 - _Avoid_: 会话、项目
 
 ### Observation
-- **Definition**: 来自真实世界的只读多模态原始数据包（RGB/RGB-D 视频、点云、相机标定、操作与力觉轨迹），作为物理建模与验证的证据入口。
-- **Boundaries**: 仅承载原始观测证据，不包含求解器专用配置或离散网格；禁止原地篡改原始观测。
+- **Definition**: 来自真实世界或临床采集的只读多模态原始数据包（力学类如 RGB/RGB-D 视频、点云、相机标定、操作与力觉轨迹；医学类如 DICOM/NIfTI 影像体数据、内窥镜视频、分割掩码与临床干预记录），作为建模与验证的证据入口。
+- **Boundaries**: 仅承载原始观测证据，不包含求解器专用配置或计算网格；禁止原地篡改原始观测。
 - _Avoid_: 仿真资产、媒体文件、输入配置
 
 ### Physical Model
-- **Definition**: 与具体求解器解耦的统一可计算物理表示（Physical Model IR），完整描述几何拓扑、本构类型、带单位与范围的显式物理参数、初边值条件与离散表示。
-- **Boundaries**: 作为建模（逆问题）与仿真（正问题）之间的唯一契约；具体求解器配置由适配器编译生成，不直接反向污染物理模型。
-- _Avoid_: 求解器配置、YAML、参数字典
+- **Definition**: 跨领域的轻量不可变物理对象登记抽象，只统一记录身份血缘、原生资产引用、受控参数及其 `Provenance` 来源标记与校验状态，底层几何与领域专有细节留在各自原生格式与领域扩展中。
+- **Boundaries**: 仅对建模、校准、多条件对比与可追溯复用生效，纯渲染或一次性直接运行不强制创建；不企图充当统一全领域的大一统数据格式，具体求解器配置由适配器按需生成。
+- _Avoid_: 求解器配置、YAML、参数字典、万能数据格式
 
 ### Provenance
 - **Definition**: 绑定在每个物理参数上的强制来源标识，严格区分为 `measured`（实测）、`prior`（经用户确认后由大模型/知识表补齐的先验）、`predicted`（前馈模型预测）与 `optimized`（仿真在环校准）。
@@ -70,6 +90,10 @@
 | Domain Term | English | Code Naming |
 |-------------|---------|-------------|
 | 智能体底座 | Harness | `harness` |
+| 主控智能体 | Coordinator Agent | `coordinatorAgent` |
+| 物理建模智能体 | Modeling Agent | `modelingAgent` |
+| 物理仿真智能体 | Simulation Agent | `simulationAgent` |
+| 智能体操作 | Agent Action | `agentAction` |
 | 计算目标 | Compute Target | `computeTarget` |
 | 技能 | Skill | `skill` |
 | 工具 | Tool | `tool` |

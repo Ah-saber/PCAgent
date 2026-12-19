@@ -46,16 +46,44 @@ export function selectionChip(node: StudioSceneNode): StudioSelectionChip {
   };
 }
 
+export const STUDIO_REFERENCE_HEADERS = ["【医学影像参考】", "【3D 视口参考】"] as const;
+
+export function splitStudioReference(messageText: string): { text: string; details: string } {
+  let bestIndex = -1;
+  let bestMarkerLength = 0;
+  for (const header of STUDIO_REFERENCE_HEADERS) {
+    const marker = `\n${header}\n`;
+    const index = messageText.lastIndexOf(marker);
+    if (index > bestIndex) {
+      bestIndex = index;
+      bestMarkerLength = marker.length;
+    }
+  }
+  if (bestIndex < 0) return { text: messageText, details: "" };
+  return {
+    text: messageText.slice(0, bestIndex),
+    details: messageText.slice(bestIndex + bestMarkerLength),
+  };
+}
+
 // Keep the question first, including in session titles and conversation previews.
 export function composeStudioMessage(question: string, chips: StudioSelectionChip[]): string {
   if (!chips.length || !question.trim() || /^[!/]/.test(question.trimStart())) return question;
   const details = chips.map(({ label, summary, contextPrompt, nodeId }) =>
     [label, summary, contextPrompt, nodeId && reference(nodeId)].filter(Boolean).join(" · "),
   );
-  const instruction = chips.some((c) => c.nodeId)
-    ? "只在用户要求修改时调用 pcagent_edit_scene，按 target 修改整个对象。询问时先看图和资产信息，不要搜索源码。"
-    : "";
-  return [question.trim(), "【3D 视口参考】", instruction, ...details.map((line) => `- ${line}`)].filter(Boolean).join("\n");
+  const hasEditable = chips.some((c) => Boolean(c.nodeId));
+  const hasMedical = chips.some((c) => c.domain === "medical");
+  const isMedicalOnly = !hasEditable && chips.every((c) => c.domain === "medical");
+  const header = isMedicalOnly ? "【医学影像参考】" : "【3D 视口参考】";
+  const instruction = isMedicalOnly
+    ? "只读医学影像/仿真引用（不要修改原始影像或调用 pcagent_edit_scene）。先直接依据附图和下方摘要回答，不要搜索前端或仓库源码；仅当用户追问额外数据时再按给定 manifest.json 路径读取，仅当需要切换视图时调用 pcagent_control_medical_view。"
+    : hasEditable && hasMedical
+      ? "医学引用为只读，不要对医学图层调用 pcagent_edit_scene；其余可编辑对象仅在用户要求修改时按 target 修改。询问时先直接看图和下方摘要，不要搜索源码。"
+      : hasEditable
+        ? "只在用户要求修改时调用 pcagent_edit_scene，按 target 修改整个对象。询问时先看图和资产信息，不要搜索源码。"
+        : "只读视口参考。先直接依据附图和下方资产信息回答，不要搜索源码。";
+  return [question.trim(), header, instruction, ...details.map((line) => `- ${line}`)].filter(Boolean).join("\n");
 }
 
 function applyEdit(node: StudioSceneNode, edit: StudioObjectEdit): StudioSceneNode {

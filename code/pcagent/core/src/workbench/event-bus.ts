@@ -26,8 +26,8 @@ export class WorkbenchEventBus {
       timestamp: new Date().toISOString(),
       ...input,
     };
-    // Edits are live requests. Replaying a previous edit on reconnect would override undo.
-    if (!event.sceneEdit) this.history.push(event);
+    // Live viewport edits and medical view updates should not replay on SSE reconnect and override user navigation.
+    if (!event.sceneEdit && !event.medicalView) this.history.push(event);
     if (this.history.length > this.maxHistory) {
       this.history.shift();
     }

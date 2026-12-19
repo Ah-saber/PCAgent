@@ -556,6 +556,7 @@ export type WorkbenchTabKey = "compute" | "calibrate" | "assets" | "runs" | "vie
 export type WorkbenchCommandAction =
   | "open_workbench"
   | "edit_scene"
+  | "control_medical_view"
   | "show_studio"
   | "load_scene"
   | "focus_object"
@@ -574,6 +575,7 @@ export type WorkbenchCommandAction =
 export interface StudioSelectionChip {
   id: string;
   nodeId?: string;
+  domain?: "physics" | "medical";
   label: string;
   kind: "object" | "box_select" | "render" | "rollout";
   objectName?: string;
@@ -600,9 +602,24 @@ export interface StudioEditRequest {
   edits: StudioObjectEdit[];
 }
 
+export interface MedicalViewCommand {
+  caseId?: string;
+  visit?: number | string;
+  day?: number;
+  layout?: "quad" | "3d" | "slices";
+  dockTab?: "timeline" | "tcc" | "loss";
+  dockOpen?: boolean;
+  overlayVisible?: boolean;
+  overlayOpacity?: number;
+  sliceContrast?: number;
+  slices?: { axial?: number; sagittal?: number; coronal?: number };
+  layers?: Array<{ id: string; visible?: boolean; opacity?: number }>;
+}
+
 export interface WorkbenchCommandEvent {
   seq: number;
   sceneEdit?: StudioEditRequest;
+  medicalView?: MedicalViewCommand;
   timestamp: string;
   action: WorkbenchCommandAction;
   tab?: WorkbenchTabKey;

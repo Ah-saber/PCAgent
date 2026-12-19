@@ -25,6 +25,7 @@ import {
   type ClothCornerKey,
   type ClothTrajectoryPreset,
   type ComputeTarget,
+  type MedicalViewCommand,
   type PhysicalBoundarySpec,
   type PhysicalModelIR,
   type PhysicalParameterEntry,
@@ -740,6 +741,114 @@ export function createPcagentExtension(deps: PcagentExtensionDeps) {
           `Dispatched workbench command #${event.seq} (${action}${runId ? ` run=${runId}` : ""}${filePath ? ` file=${filePath}` : ""})${syncedNotes.length ? ` [synced: ${syncedNotes.join(", ")}]` : ""}.`,
           { event, synced: syncedNotes },
         );
+      },
+    });
+
+    // 14c. Read-only Medical Workspace view controller (never mutates MRI/ROI/simulation evidence)
+    pi.registerTool({
+      name: "pcagent_control_medical_view",
+      label: "控制医学视图显示",
+      description:
+        "Control how the PCAgent Medical Mode workspace displays an already-exported case in real time (switch to medical mode, change visit/day, jump orthogonal slices, toggle quad/3D/slices layout, adjust overlay/contrast, toggle 3D layer visibility/opacity, or switch the bottom timeline/TCC/calibration-loss dock). STRICTLY READ-ONLY: never alters raw MRI data, ROI masks, physical parameters, or simulation outputs. Do not call this for physics scenes.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          case_id: { type: "string", description: "Optional medical case ID (e.g. HGG_demo_001)" },
+          visit: {
+            description: "Target visit label or 1-based number (e.g. 'V8', 'v08', or 8)",
+            anyOf: [{ type: "string" }, { type: "integer", minimum: 1, maximum: 999 }],
+          },
+          day: { type: "number", minimum: 0, description: "Snap to the visit nearest this clinical day (e.g. 210)" },
+          layout: { type: "string", enum: ["quad", "3d", "slices"], description: "Viewport layout" },
+          dock_tab: { type: "string", enum: ["timeline", "tcc", "loss"], description: "Bottom dock tab" },
+          dock_open: { type: "boolean", description: "Expand or collapse the bottom dock" },
+          overlay_visible: { type: "boolean", description: "Show or hide 2D cellularity heatmap + ROI contour" },
+          overlay_opacity: { type: "number", minimum: 0, maximum: 1, description: "2D overlay opacity (0..1)" },
+          slice_contrast: { type: "number", minimum: 0.7, maximum: 1.7, description: "MRI grayscale contrast (0.7..1.7)" },
+          slices: {
+            type: "object",
+            additionalProperties: false,
+            description: "Optional 1-based voxel slice index per axis",
+            properties: {
+              axial: { type: "integer", minimum: 1 },
+              sagittal: { type: "integer", minimum: 1 },
+              coronal: { type: "integer", minimum: 1 },
+            },
+          },
+          layers: {
+            type: "array",
+            maxItems: 16,
+            description: "Optional visibility/opacity adjustments for 3D layers (e.g. brain_shell, tumor_roi, tumor_pred)",
+            items: {
+              type: "object",
+              required: ["id"],
+              additionalProperties: false,
+              properties: {
+                id: { type: "string" },
+                visible: { type: "boolean" },
+                opacity: { type: "number", minimum: 0, maximum: 1 },
+              },
+            },
+          },
+          message: { type: "string", description: "Optional short status toast shown in the viewport" },
+        },
+      },
+      async execute(_toolCallId, rawParams) {
+        if (!deps.workbenchBus) {
+          return errResult("Workbench event bus is not connected in this runtime.");
+        }
+        const p = (rawParams ?? {}) as Record<string, unknown>;
+        const cmd: MedicalViewCommand = {};
+        if (typeof p.case_id === "string" && p.case_id.trim()) cmd.caseId = p.case_id.trim();
+        if (typeof p.visit === "string" || (typeof p.visit === "number" && Number.isFinite(p.visit))) {
+          cmd.visit = p.visit;
+        }
+        if (typeof p.day === "number" && Number.isFinite(p.day)) cmd.day = p.day;
+        if (p.layout === "quad" || p.layout === "3d" || p.layout === "slices") cmd.layout = p.layout;
+        if (p.dock_tab === "timeline" || p.dock_tab === "tcc" || p.dock_tab === "loss") cmd.dockTab = p.dock_tab;
+        if (typeof p.dock_open === "boolean") cmd.dockOpen = p.dock_open;
+        if (typeof p.overlay_visible === "boolean") cmd.overlayVisible = p.overlay_visible;
+        if (typeof p.overlay_opacity === "number" && Number.isFinite(p.overlay_opacity)) {
+          cmd.overlayOpacity = Math.max(0, Math.min(1, p.overlay_opacity));
+        }
+        if (typeof p.slice_contrast === "number" && Number.isFinite(p.slice_contrast)) {
+          cmd.sliceContrast = Math.max(0.7, Math.min(1.7, p.slice_contrast));
+        }
+        if (p.slices && typeof p.slices === "object" && !Array.isArray(p.slices)) {
+          const s = p.slices as Record<string, unknown>;
+          const slices: NonNullable<MedicalViewCommand["slices"]> = {};
+          if (typeof s.axial === "number" && Number.isFinite(s.axial)) slices.axial = Math.round(s.axial);
+          if (typeof s.sagittal === "number" && Number.isFinite(s.sagittal)) slices.sagittal = Math.round(s.sagittal);
+          if (typeof s.coronal === "number" && Number.isFinite(s.coronal)) slices.coronal = Math.round(s.coronal);
+          if (Object.keys(slices).length > 0) cmd.slices = slices;
+        }
+        if (Array.isArray(p.layers)) {
+          const layers = p.layers
+            .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+            .map((item) => {
+              const id = typeof item.id === "string" ? item.id.trim() : "";
+              if (!id) return null;
+              const entry: { id: string; visible?: boolean; opacity?: number } = { id };
+              if (typeof item.visible === "boolean") entry.visible = item.visible;
+              if (typeof item.opacity === "number" && Number.isFinite(item.opacity)) {
+                entry.opacity = Math.max(0, Math.min(1, item.opacity));
+              }
+              return entry;
+            })
+            .filter((item): item is { id: string; visible?: boolean; opacity?: number } => item !== null);
+          if (layers.length > 0) cmd.layers = layers;
+        }
+        if (Object.keys(cmd).length === 0) {
+          return errResult("pcagent_control_medical_view requires at least one display option.");
+        }
+        const message = typeof p.message === "string" && p.message.trim() ? p.message.trim() : "已更新医学视图显示";
+        const event = deps.workbenchBus.emit({
+          action: "control_medical_view",
+          medicalView: cmd,
+          message,
+        });
+        return okResult(`Dispatched read-only medical view command #${event.seq}: ${JSON.stringify(cmd)}`, { event });
       },
     });
 

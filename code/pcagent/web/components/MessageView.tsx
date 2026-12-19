@@ -6,6 +6,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { SessionReferenceBlock } from "./SessionReferenceBlock";
 import { EXPANDABLE_TITLE_STYLE, ExpandableBlock } from "./ExpandableBlock";
 import { splitSessionReferences } from "@/lib/session-reference-block";
+import { splitStudioReference } from "@/lib/studio/selection-context";
 import { ImagePreview } from "./ImagePreview";
 import { ThinkingIcon } from "./ThinkingIcon";
 import { copyText } from "@/lib/clipboard";
@@ -450,9 +451,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forkEntryI
   // `<session-reference>` blocks (lib/session-reference.ts): each shows as one
   // collapsed line, so the conversation around it stays readable (#1716).
   const messageText = skill ? skill.args : content;
-  const studioIndex = messageText.lastIndexOf("\n【3D 视口参考】\n");
-  const studioDetails = studioIndex < 0 ? "" : messageText.slice(studioIndex + "\n【3D 视口参考】\n".length);
-  const text = studioIndex < 0 ? messageText : messageText.slice(0, studioIndex);
+  const { text, details: studioDetails } = splitStudioReference(messageText);
   const segments = useMemo(() => splitSessionReferences(text), [text]);
 
   const imageBlocks: ImageContent[] =

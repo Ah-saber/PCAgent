@@ -51,9 +51,30 @@ describe("PiHarnessExtension tools & ssh_exec approval gate", () => {
         "pcagent_list_assets",
         "pcagent_register_asset",
         "pcagent_workbench_control",
+        "pcagent_control_medical_view",
       ]) {
         assert.ok(tools.has(name), `Missing registered tool: ${name}`);
       }
+
+      // Verify read-only medical view control emits live SSE without polluting reconnect history
+      const receivedMed = [];
+      const unsubMed = workbenchBus.subscribe((ev) => {
+        if (ev.action === "control_medical_view") receivedMed.push(ev);
+      });
+      const medRes = await tools.get("pcagent_control_medical_view").execute("call-med", {
+        day: 210,
+        layout: "quad",
+        dock_tab: "tcc",
+        overlay_opacity: 0.5,
+        layers: [{ id: "brain_shell", opacity: 0.1 }],
+      });
+      unsubMed();
+      assert.ok(!medRes.isError);
+      assert.equal(receivedMed.length, 1);
+      assert.equal(receivedMed[0].medicalView.day, 210);
+      assert.equal(receivedMed[0].medicalView.dockTab, "tcc");
+      assert.equal(receivedMed[0].medicalView.layers[0].opacity, 0.1);
+      assert.equal(workbenchBus.getRecent(0).some((e) => e.action === "control_medical_view"), false);
 
       // 1. Rejected ssh_exec MUST NOT invoke transport.exec
       const sshTool = tools.get("ssh_exec");

@@ -1,9 +1,11 @@
 ---
-status: accepted
+status: accepted (partially refined by ADR-0006)
 date: 2026-12-16
 ---
 
 # 0005 — Spline-Style Imperative 3D Studio UI and Dual-Path Blender 5.2 LTS Pipeline
+
+> **Refinement note (2026-12-17):** The clause preserving a toggle back to the legacy chat-first classic split view (Section 1, bullet 3) is refined by [ADR-0006](./0006-newton-primary-thin-model-manifest-and-two-tier-license.md), which designates the Spline 3D Studio as the sole primary UI baseline and schedules removal of the legacy split-screen toggle for Phase 4A. The original decision record below is retained verbatim.
 
 We will evolve the PCAgent Web GUI into a **Spline-inspired 3D Development Studio** built on imperative `three@0.187.0` + `zustand` + `react-resizable-panels` + Radix/Tailwind 4 primitives, and integrate **Blender 5.2 LTS** through a dual-path permissive-licensed architecture:
 

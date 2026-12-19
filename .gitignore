@@ -41,6 +41,7 @@ refs/*
 !/docs/handoff/
 !/docs/adr/
 !/docs/research/
+!/docs/architecture/
 
 # Python
 __pycache__/

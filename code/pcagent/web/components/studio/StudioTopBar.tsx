@@ -38,11 +38,13 @@ import {
 } from "lucide-react";
 import {
   useStudioStore,
+  type StudioDomainMode,
   type StudioLightType,
   type StudioOverlayDrawer,
   type StudioPrimitiveType,
   type StudioTool,
 } from "@/lib/studio/studio-store";
+import { useMedicalStore } from "@/lib/medical/medical-store";
 
 export interface StudioTopBarProps {
   onToggleSidebar?: () => void;
@@ -52,6 +54,9 @@ export interface StudioTopBarProps {
 }
 
 export function StudioProjectBar({ onToggleSidebar, onSaveScene }: StudioTopBarProps) {
+  const domainMode = useStudioStore((s) => s.domainMode);
+  const medicalCaseId = useMedicalStore((s) => s.activeCaseId);
+  const medicalVisit = useMedicalStore((s) => s.manifest?.visits[s.activeVisitIndex]);
   const sceneName = useStudioStore((s) => s.sceneName);
   const undoStack = useStudioStore((s) => s.undoStack);
   const redoStack = useStudioStore((s) => s.redoStack);
@@ -107,7 +112,16 @@ export function StudioProjectBar({ onToggleSidebar, onSaveScene }: StudioTopBarP
       <button type="button" onClick={onToggleSidebar} title="会话与文件" aria-label="切换会话抽屉">
         <Menu size={16} />
       </button>
-      {editingTitle ? (
+      {domainMode === "medical" ? (
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate px-1.5 text-zinc-100">
+          <span className="truncate font-medium">{medicalCaseId || "医学工作台"}</span>
+          {medicalVisit && (
+            <span className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-300">
+              {medicalVisit.label} · {medicalVisit.day}d
+            </span>
+          )}
+        </div>
+      ) : editingTitle ? (
         <input
           type="text"
           autoFocus
@@ -136,6 +150,7 @@ export function StudioProjectBar({ onToggleSidebar, onSaveScene }: StudioTopBarP
           <span className="truncate font-medium">{sceneName}</span>
         </button>
       )}
+      {domainMode === "physics" && (
       <div className="flex items-center gap-0.5">
         <button
           type="button"
@@ -181,6 +196,7 @@ export function StudioProjectBar({ onToggleSidebar, onSaveScene }: StudioTopBarP
           )}
         </button>
       </div>
+      )}
     </header>
   );
 }
@@ -191,6 +207,14 @@ export function StudioTopBar({
 }: StudioTopBarProps) {
   const mode = useStudioStore((s) => s.mode);
   const setMode = useStudioStore((s) => s.setMode);
+  const domainMode = useStudioStore((s) => s.domainMode);
+  const setDomainMode = useStudioStore((s) => s.setDomainMode);
+  const medicalViewLayout = useMedicalStore((s) => s.viewLayout);
+  const setMedicalViewLayout = useMedicalStore((s) => s.setViewLayout);
+  const medicalTool = useMedicalStore((s) => s.tool);
+  const setMedicalTool = useMedicalStore((s) => s.setTool);
+  const overlayVisible = useMedicalStore((s) => s.overlayVisible);
+  const setOverlayVisible = useMedicalStore((s) => s.setOverlayVisible);
   const inspectorOpen = useStudioStore((s) => s.inspectorOpen);
   const setInspectorOpen = useStudioStore((s) => s.setInspectorOpen);
   const overlayDrawer = useStudioStore((s) => s.overlayDrawer);
@@ -217,18 +241,87 @@ export function StudioTopBar({
     }
   }, [exportingGlb, setStatusBanner, viewportActions]);
 
+  const domainOptions: Array<{ id: StudioDomainMode; label: string }> = [
+    { id: "physics", label: "物理" },
+    { id: "medical", label: "医学" },
+  ];
+
   return (
     <header className="studio-stage-bar studio-bar">
-      <div className="studio-modes" role="group" aria-label="工作模式">
-        {(["preview", "edit", "code"] as const).map((id) => (
-          <button key={id} type="button" aria-pressed={mode === id && !overlayDrawer}
-            onClick={() => setMode(id)}>
-            {id[0].toUpperCase() + id.slice(1)}
-          </button>
-        ))}
+      <div className="flex items-center gap-2">
+        <div className="studio-domain-switch" role="group" aria-label="领域模式">
+          {domainOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={domainMode === opt.id}
+              onClick={() => setDomainMode(opt.id)}
+              data-domain-mode={opt.id}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <span className="h-4 w-px shrink-0 bg-white/[0.12]" aria-hidden="true" />
+        {domainMode === "physics" ? (
+          <div className="studio-modes" role="group" aria-label="工作模式">
+            {(["preview", "edit", "code"] as const).map((id) => (
+              <button key={id} type="button" aria-pressed={mode === id && !overlayDrawer}
+                onClick={() => setMode(id)}>
+                {id[0].toUpperCase() + id.slice(1)}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="studio-modes" role="group" aria-label="医学视图布局">
+            {(
+              [
+                { id: "quad", label: "联动" },
+                { id: "3d", label: "3D" },
+                { id: "slices", label: "切片" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={medicalViewLayout === opt.id}
+                onClick={() => setMedicalViewLayout(opt.id)}
+                data-medical-layout={opt.id}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
-      {mode === "edit" && !overlayDrawer && <StudioTools />}
+      {domainMode === "physics" && mode === "edit" && !overlayDrawer && <StudioTools />}
       <div className="studio-stage-actions">
+        {domainMode === "medical" ? (
+          <>
+            {medicalViewLayout !== "3d" && (
+              <button
+                type="button"
+                aria-pressed={medicalTool === "box_select"}
+                onClick={() => setMedicalTool(medicalTool === "box_select" ? "inspect" : "box_select")}
+                title="框选 MRI 切片区域向 Agent 提问 (B)"
+                data-medical-box-select="true"
+              >
+                <BoxSelect size={14} />
+                <span>框选</span>
+              </button>
+            )}
+            <button
+              type="button"
+              aria-pressed={overlayVisible}
+              onClick={() => setOverlayVisible(!overlayVisible)}
+              title="切换切片肿瘤细胞密度叠加"
+              data-medical-overlay-toggle="true"
+            >
+              <span>叠加</span>
+            </button>
+          </>
+        ) : (
+          <>
         <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
           <Popover.Trigger asChild>
             <button type="button" title="工作台 · 参数估计、算力、任务与 MCP" aria-label="工作台" aria-pressed={!!overlayDrawer}>
@@ -274,6 +367,8 @@ export function StudioTopBar({
           onClick={() => void handleExportGlb()} title="导出当前场景为 GLB" className="studio-export" aria-label="导出 GLB">
           <Download size={14} /><span>{exportingGlb ? "导出中…" : "导出"}</span>
         </button>
+          </>
+        )}
         <button type="button" aria-pressed={inspectorOpen} onClick={() => setInspectorOpen(!inspectorOpen)}
           title={inspectorOpen ? "隐藏右侧属性面板" : "展开右侧属性面板"}>
           <PanelRight size={16} />

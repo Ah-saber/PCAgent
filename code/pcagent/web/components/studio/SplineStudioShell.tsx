@@ -11,6 +11,11 @@ import { StudioInspector } from "./StudioInspector";
 import { StudioOutliner } from "./StudioOutliner";
 import { StudioProjectBar, StudioTopBar } from "./StudioTopBar";
 import { StudioViewport } from "./StudioViewport";
+import { MedicalBottomDock } from "./medical/MedicalBottomDock";
+import { MedicalInspector } from "./medical/MedicalInspector";
+import { MedicalCasesTab, MedicalLayersTab } from "./medical/MedicalLeftPanel";
+import { MedicalStage } from "./medical/MedicalStage";
+import { useMedicalStore } from "@/lib/medical/medical-store";
 import {
   useStudioStore,
   type StudioLeftTab,
@@ -58,7 +63,12 @@ export function SplineStudioShell({
   onSendSimplePrompt,
 }: SplineStudioShellProps) {
   const mode = useStudioStore((s) => s.mode);
+  const domainMode = useStudioStore((s) => s.domainMode);
   const leftTab = useStudioStore((s) => s.leftTab);
+  const medicalManifest = useMedicalStore((s) => s.manifest);
+  const medicalVisit = useMedicalStore((s) => s.manifest?.visits[s.activeVisitIndex] ?? null);
+  const medicalCaseCount = useMedicalStore((s) => s.cases.length);
+  const loadMedicalCases = useMedicalStore((s) => s.loadCases);
   const inspectorOpen = useStudioStore((s) => s.inspectorOpen);
   const overlayDrawer = useStudioStore((s) => s.overlayDrawer);
   const agentCanUndo = useStudioStore((s) => s.undoStack.at(-1)?.label.startsWith("Agent ·"));
@@ -194,6 +204,15 @@ export function SplineStudioShell({
       return;
     }
 
+    if (command.action === "control_medical_view" && command.medicalView) {
+      const studio = useStudioStore.getState();
+      if (studio.domainMode !== "medical") {
+        studio.setDomainMode("medical");
+      }
+      void useMedicalStore.getState().applyViewCommand(command.medicalView);
+      return;
+    }
+
     if (command.action === "show_studio") {
       setOverlayDrawer(null);
       return;
@@ -220,6 +239,13 @@ export function SplineStudioShell({
     setOverlayDrawer,
     setStatusBanner,
   ]);
+
+  // Auto-load medical showcase cases on first switch to medical domain mode
+  useEffect(() => {
+    if (domainMode === "medical") {
+      void loadMedicalCases();
+    }
+  }, [domainMode, loadMedicalCases]);
 
   // Close overlay drawer on Escape
   useEffect(() => {
@@ -257,11 +283,18 @@ export function SplineStudioShell({
     };
   }, [command, overlayDrawer]);
 
-  const leftTabs: Array<{ id: StudioLeftTab; label: string; badge?: number }> = [
-    { id: "agent", label: "Agent" },
-    { id: "objects", label: "Objects", badge: nodeCount },
-    { id: "assets", label: "Assets" },
-  ];
+  const leftTabs: Array<{ id: StudioLeftTab; label: string; badge?: number }> =
+    domainMode === "medical"
+      ? [
+          { id: "agent", label: "Agent" },
+          { id: "objects", label: "图层", badge: medicalVisit?.meshes.length ?? 0 },
+          { id: "assets", label: "病例", badge: medicalCaseCount },
+        ]
+      : [
+          { id: "agent", label: "Agent" },
+          { id: "objects", label: "Objects", badge: nodeCount },
+          { id: "assets", label: "Assets" },
+        ];
 
   return (
     <div className="studio-shell flex h-full min-w-0 flex-1 overflow-hidden" data-pcagent-studio="true">
@@ -311,17 +344,25 @@ export function SplineStudioShell({
                 {chatSlot}
               </div>
 
-              {/* Objects tab */}
+              {/* Objects / Medical Layers tab */}
               {leftTab === "objects" && (
                 <div className="min-h-0 flex-1 overflow-hidden">
-                  <StudioOutliner onSendToAgent={handleStudioSendToAgent} />
+                  {domainMode === "medical" ? (
+                    <MedicalLayersTab manifest={medicalManifest} visit={medicalVisit} />
+                  ) : (
+                    <StudioOutliner onSendToAgent={handleStudioSendToAgent} />
+                  )}
                 </div>
               )}
 
-              {/* Assets tab */}
+              {/* Assets / Medical Cases tab */}
               {leftTab === "assets" && (
                 <div className="min-h-0 flex-1 overflow-hidden">
-                  <StudioAssetsBrowser onSendToAgent={handleStudioSendToAgent} />
+                  {domainMode === "medical" ? (
+                    <MedicalCasesTab />
+                  ) : (
+                    <StudioAssetsBrowser onSendToAgent={handleStudioSendToAgent} />
+                  )}
                 </div>
               )}
             </div>
@@ -338,15 +379,22 @@ export function SplineStudioShell({
             <div className="studio-stage flex h-full min-w-0 flex-col overflow-hidden">
               <StudioTopBar onSwitchClassicLayout={onSwitchClassicLayout} onOpenMcpSettings={onOpenMcpSettings} />
               <div className="studio-canvas relative min-h-0 flex-1 overflow-hidden">
-                {/* Keep 3D WebGL Viewport mounted even in Code mode so camera & assets stay instant */}
-                <div className={mode === "code" ? "hidden" : "h-full w-full"}>
+                {/* Keep 3D WebGL Viewport mounted in Code/Medical mode so physics camera & assets stay instant */}
+                <div className={domainMode === "physics" && mode !== "code" ? "h-full w-full" : "hidden"}>
                   <StudioViewport onSendSelectionToAgent={handleStudioSendToAgent} />
                 </div>
 
-                {/* Code Mode View */}
-                {mode === "code" && (
+                {/* Code Mode View (physics domain) */}
+                {domainMode === "physics" && mode === "code" && (
                   <div className="h-full w-full">
                     <StudioCodeView onSendToAgent={handleStudioSendToAgent} />
+                  </div>
+                )}
+
+                {/* Medical Domain Mode Stage */}
+                {domainMode === "medical" && (
+                  <div className="h-full w-full">
+                    <MedicalStage onSendSelectionToAgent={handleStudioSendToAgent} />
                   </div>
                 )}
 
@@ -403,8 +451,20 @@ export function SplineStudioShell({
                 )}
               </div>
 
-              {/* Bottom Collapsible Timeline & Blender Render/QA Gallery */}
-              <StudioBottomDock onSendToAgent={handleStudioSendToAgent} />
+              {/* Bottom Collapsible Timeline & Render Gallery / Medical Clinical Dock */}
+              {domainMode === "medical" ? (
+                medicalManifest && medicalVisit ? (
+                  <MedicalBottomDock
+                    manifest={medicalManifest}
+                    visit={medicalVisit}
+                    onSendToAgent={handleStudioSendToAgent}
+                  />
+                ) : (
+                  <div className="h-2.5 shrink-0" />
+                )
+              ) : (
+                <StudioBottomDock onSendToAgent={handleStudioSendToAgent} />
+              )}
             </div>
           </Panel>
 
@@ -413,8 +473,18 @@ export function SplineStudioShell({
             <>
               <Separator className="w-[3px] bg-transparent transition-colors hover:bg-[#4f8cff]/50 active:bg-[#4f8cff]" />
               <Panel defaultSize="22%" minSize="248px" maxSize="34%" id="studio-inspector">
-                <div className="h-full overflow-x-hidden border-l border-white/[0.08] bg-[#131419]">
-                  <StudioInspector onSendToAgent={handleStudioSendToAgent} />
+                <div
+                  className={
+                    domainMode === "medical"
+                      ? "h-full overflow-x-hidden border-l border-[var(--border)] bg-[var(--bg)]"
+                      : "h-full overflow-x-hidden border-l border-white/[0.08] bg-[#131419]"
+                  }
+                >
+                  {domainMode === "medical" ? (
+                    <MedicalInspector manifest={medicalManifest} visit={medicalVisit} />
+                  ) : (
+                    <StudioInspector onSendToAgent={handleStudioSendToAgent} />
+                  )}
                 </div>
               </Panel>
             </>

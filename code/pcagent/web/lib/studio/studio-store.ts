@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { StudioSelectionChip } from "../../../core/src/types";
 
 export type StudioMode = "preview" | "edit" | "code";
+export type StudioDomainMode = "physics" | "medical";
 export type StudioTool = "select" | "box_select" | "translate" | "rotate" | "scale";
 export type StudioLeftTab = "agent" | "objects" | "assets";
 export type StudioOverlayDrawer = null | "calibrate" | "compute" | "runs" | "mcp";
@@ -269,6 +270,8 @@ export interface StudioStoreState {
   showGrid: boolean;
   wireframeAll: boolean;
   mode: StudioMode;
+  domainMode: StudioDomainMode;
+  physicsInspectorOpen: boolean;
   tool: StudioTool;
   leftTab: StudioLeftTab;
   inspectorOpen: boolean;
@@ -288,6 +291,7 @@ export interface StudioStoreState {
 
   // Actions
   setMode: (mode: StudioMode) => void;
+  setDomainMode: (domainMode: StudioDomainMode) => void;
   setTool: (tool: StudioTool) => void;
   setLeftTab: (tab: StudioLeftTab) => void;
   setInspectorOpen: (open: boolean) => void;
@@ -422,6 +426,8 @@ export const useStudioStore = create<StudioStoreState>((set, get) => {
     showGrid: false,
     wireframeAll: false,
     mode: "edit",
+    domainMode: "physics",
+    physicsInspectorOpen: false,
     tool: "select",
     leftTab: "agent",
     inspectorOpen: false,
@@ -453,6 +459,23 @@ export const useStudioStore = create<StudioStoreState>((set, get) => {
     viewportActions: null,
 
     setMode: (mode) => set({ mode, overlayDrawer: null, ...(mode !== "edit" && { tool: "select" as const }) }),
+    setDomainMode: (domainMode) =>
+      set((state) => {
+        if (state.domainMode === domainMode) return state;
+        if (domainMode === "medical") {
+          return {
+            domainMode,
+            overlayDrawer: null,
+            physicsInspectorOpen: state.inspectorOpen,
+            inspectorOpen: true,
+          };
+        }
+        return {
+          domainMode,
+          overlayDrawer: null,
+          inspectorOpen: state.physicsInspectorOpen,
+        };
+      }),
     setTool: (tool) => set({ tool }),
     setLeftTab: (leftTab) => set({ leftTab }),
     setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
